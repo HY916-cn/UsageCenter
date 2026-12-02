@@ -401,7 +401,11 @@ public enum ProviderUsageFetcher {
             guard result.exitCode == 0 || !result.stdout.isEmpty else {
                 throw CLIRunnerError.executionFailed("自定义 DeepSeek CLI 命令执行失败（退出码 \(result.exitCode)）")
             }
-            return try DeepSeekCLIParser.parseBalanceOutput(result.stdout, sourceLabel: "自定义 CLI")
+            return try DeepSeekCLIParser.parseBalanceOutput(
+                result.stdout,
+                sourceLabel: "自定义 CLI",
+                allowPlainTextFallback: true
+            )
         }
 
         guard let curlURL = ExecutableLocator.locate(binaryName: "curl", customPath: customPath) else {

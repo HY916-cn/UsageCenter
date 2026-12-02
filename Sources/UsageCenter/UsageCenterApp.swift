@@ -392,7 +392,17 @@ struct UsageCenterMain {
                 now: now
             )
             precondition(histResetSeries != nil && Set(histResetSeries!.points.map(\.cycleID)).count == 2, "7-day view across one real reset with flaps must produce exactly 2 clean cycles")
-            print("[OK] Multi-cycle history analytics, reset flap filtering, epoch-zero filtering, & burn-rate projection verified")
+
+            // Verify HTML 502 / <meta charset="utf-8"> gateway error pages are rejected by DeepSeekCLIParser
+            let badGatewayHTML = Data("<html><head><meta charset=\"utf-8\"><title>502 Bad Gateway</title></head><body>502</body></html>".utf8)
+            var rejectedHTML = false
+            do {
+                _ = try DeepSeekCLIParser.parseBalanceOutput(badGatewayHTML)
+            } catch {
+                rejectedHTML = true
+            }
+            precondition(rejectedHTML, "DeepSeekCLIParser must reject HTML 502 error pages")
+            print("[OK] Multi-cycle history analytics, reset flap filtering, HTML error rejection, & burn-rate projection verified")
         }
 
         // 4. Live CLI + DSH Check

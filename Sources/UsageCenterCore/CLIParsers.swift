@@ -651,11 +651,16 @@ public enum DeepSeekCLIParser {
     public static func parseBalanceOutput(
         _ rawData: Data,
         sourceLabel: String = "DSH 已登录账户",
+        allowPlainTextFallback: Bool = false,
         referenceDate: Date = Date()
     ) throws -> ProviderSnapshot {
         let rawText = String(data: rawData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !rawText.isEmpty else {
             throw CLIParserError.emptyOutput
+        }
+        // Reject HTML/XML gateway error pages (e.g. Cloudflare/Nginx 502/504 or <meta charset="utf-8">)
+        if rawText.hasPrefix("<") || rawText.localizedCaseInsensitiveContains("<html") {
+            throw CLIParserError.invalidFormat("DeepSeek 服务暂时返回网关错误页，稍后自动重试")
         }
 
         if let jsonObj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] {
@@ -665,24 +670,26 @@ public enum DeepSeekCLIParser {
                 if code == 40003 {
                     throw CLIParserError.unauthenticated("DSH 登录令牌已过期，请在 DSH 中重新登录")
                 }
-                if code == 0,
-                   let dataObj = jsonObj["data"] as? [String: Any],
-                   let bizCode = (dataObj["biz_code"] as? NSNumber)?.intValue,
-                   bizCode == 0,
-                   let bizData = dataObj["biz_data"] as? [String: Any] {
-                    let items = parseDSHWallets(bizData)
-                    guard !items.isEmpty else {
-                        throw CLIParserError.invalidFormat("DSH 平台未返回有效钱包记录")
-                    }
-                    let hasPositive = items.contains { $0.numericTotal > 0 }
-                    return ProviderSnapshot(
-                        provider: .deepseek,
-                        accountLabel: sourceLabel,
-                        balances: items,
-                        isAvailable: hasPositive,
-                        updatedAt: referenceDate
-                    )
+                guard code == 0,
+                      let dataObj = jsonObj["data"] as? [String: Any],
+                      let bizCode = (dataObj["biz_code"] as? NSNumber)?.intValue,
+                      bizCode == 0,
+                      let bizData = dataObj["biz_data"] as? [String: Any] else {
+                    let msg = (jsonObj["msg"] as? String) ?? "DSH 接口返回异常状态（code=\(code)）"
+                    throw CLIParserError.invalidFormat(msg)
                 }
+                let items = parseDSHWallets(bizData)
+                guard !items.isEmpty else {
+                    throw CLIParserError.invalidFormat("DSH 平台未返回有效钱包记录")
+                }
+                let hasPositive = items.contains { $0.numericTotal > 0 }
+                return ProviderSnapshot(
+                    provider: .deepseek,
+                    accountLabel: sourceLabel,
+                    balances: items,
+                    isAvailable: hasPositive,
+                    updatedAt: referenceDate
+                )
             }
 
             // 2. Standard OpenAPI /user/balance response:
@@ -717,9 +724,15 @@ public enum DeepSeekCLIParser {
                     updatedAt: referenceDate
                 )
             }
+
+            throw CLIParserError.invalidFormat("DeepSeek 返回了未识别的 JSON 响应结构")
         }
 
-        // 3. Plain-text fallback for custom CLI scripts
+        guard allowPlainTextFallback else {
+            throw CLIParserError.invalidFormat("DeepSeek 接口未返回有效 JSON 数据")
+        }
+
+        // 3. Plain-text fallback exclusively for user-configured custom CLI scripts
         let clean = ANSIStripper.strip(rawText)
         if let regex = try? NSRegularExpression(pattern: #"(¥|\$|CNY|USD)?\s*([0-9]+(?:\.[0-9]+)?)"#, options: .caseInsensitive),
            let match = regex.firstMatch(in: clean, range: NSRange(clean.startIndex..., in: clean)),

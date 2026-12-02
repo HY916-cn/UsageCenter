@@ -181,9 +181,9 @@ public enum HistoryAnalytics {
                 calendarUnit.interval(offset: calendarOffset, now: now)
             }
 
-            var inRange = samples
+            var inRange = removeTransientBalanceGlitches(from: samples
                 .filter { $0.timestamp >= interval.start && $0.timestamp <= interval.end }
-                .sorted { $0.timestamp < $1.timestamp }
+                .sorted { $0.timestamp < $1.timestamp })
 
             if mode != .browse, let bal = liveBalance {
                 let shouldAppend = inRange.last.map {
@@ -621,6 +621,30 @@ public enum HistoryAnalytics {
             }
         }
         result.append(current)
+        return result
+    }
+
+    /// Filters single-sample transient gateway glitches where balance jumps by >=5 and immediately
+    /// reverts to the exact prior level on the next sample, while keeping genuine top-ups intact.
+    private static func removeTransientBalanceGlitches(from samples: [QuotaHistoryPoint]) -> [QuotaHistoryPoint] {
+        guard samples.count >= 3 else { return samples }
+        var result: [QuotaHistoryPoint] = []
+        for i in 0..<samples.count {
+            if let prev = result.last, i + 1 < samples.count {
+                let cur = samples[i]
+                let next = samples[i + 1]
+                let pv = prev.balanceAmount ?? 0
+                let cv = cur.balanceAmount ?? 0
+                let nv = next.balanceAmount ?? 0
+                if next.timestamp.timeIntervalSince(prev.timestamp) <= 2 * 3600,
+                   abs(cv - pv) >= 5.0,
+                   abs(cv - nv) >= 5.0,
+                   abs(pv - nv) <= 1.0 {
+                    continue
+                }
+            }
+            result.append(samples[i])
+        }
         return result
     }
 
