@@ -5,45 +5,7 @@ import Foundation
 
 let rootDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let resourcesDir = rootDir.appendingPathComponent("Sources/UsageCenter/Resources", isDirectory: true)
-let iconsetDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("UsageCenter.iconset", isDirectory: true)
-
-try? FileManager.default.removeItem(at: iconsetDir)
-try FileManager.default.createDirectory(at: iconsetDir, withIntermediateDirectories: true)
 try FileManager.default.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
-
-/// Straight-edged macOS icon silhouette with G2-continuous superelliptical corners.
-func makeSuperellipsePath(in rect: CGRect, exponent n: CGFloat = 5.0, stepsPerCorner: Int = 64) -> CGPath {
-    let r = min(rect.width, rect.height) * 0.225
-    let twoOverN = 2.0 / n
-    let path = CGMutablePath()
-
-    let corners: [(cx: CGFloat, cy: CGFloat, startAngle: CGFloat, endAngle: CGFloat)] = [
-        (rect.maxX - r, rect.maxY - r, 0.0, .pi / 2.0),
-        (rect.minX + r, rect.maxY - r, .pi / 2.0, .pi),
-        (rect.minX + r, rect.minY + r, .pi, 1.5 * .pi),
-        (rect.maxX - r, rect.minY + r, 1.5 * .pi, 2.0 * .pi)
-    ]
-
-    var isFirst = true
-    for corner in corners {
-        for i in 0...stepsPerCorner {
-            let t = CGFloat(i) / CGFloat(stepsPerCorner)
-            let theta = corner.startAngle + t * (corner.endAngle - corner.startAngle)
-            let cosT = cos(theta)
-            let sinT = sin(theta)
-            let x = corner.cx + r * (cosT >= 0 ? 1 : -1) * pow(abs(cosT), twoOverN)
-            let y = corner.cy + r * (sinT >= 0 ? 1 : -1) * pow(abs(sinT), twoOverN)
-            if isFirst {
-                path.move(to: CGPoint(x: x, y: y))
-                isFirst = false
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
-        }
-    }
-    path.closeSubpath()
-    return path
-}
 
 func renderIcon(pixelSize: Int) -> Data {
     let s = CGFloat(pixelSize)
@@ -62,16 +24,17 @@ func renderIcon(pixelSize: Int) -> Data {
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
 
-    let pad = s * 0.09765625 // 100 / 1024 standard macOS icon margin
+    let pad = s * (100.0 / 1024.0) // Exact 824x824 body inside 1024x1024 canvas
     let cardRect = CGRect(x: pad, y: pad, width: s - pad * 2, height: s - pad * 2)
-    let squircle = makeSuperellipsePath(in: cardRect, exponent: 4.6)
+    let cornerRad = cardRect.width * 0.2237
+    let squircle = CGPath(roundedRect: cardRect, cornerWidth: cornerRad, cornerHeight: cornerRad, transform: nil)
 
-    // 1. Soft macOS elevation drop shadow
+    // 1. Tight Apple-HIG elevation shadow within IconServices squircle-conformance bounds
     ctx.saveGState()
     ctx.setShadow(
-        offset: CGSize(width: 0, height: -s * 0.020),
-        blur: s * 0.040,
-        color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.40)
+        offset: CGSize(width: 0, height: -s * 0.010),
+        blur: s * 0.012,
+        color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.30)
     )
     ctx.setFillColor(CGColor(srgbRed: 0.06, green: 0.08, blue: 0.11, alpha: 1.0))
     ctx.addPath(squircle)
@@ -203,7 +166,8 @@ func renderIcon(pixelSize: Int) -> Data {
 
     // 4. Top-lit Liquid Glass specular border
     let insetBorder = cardRect.insetBy(dx: max(0.75, s * 0.0025), dy: max(0.75, s * 0.0025))
-    let borderSquircle = makeSuperellipsePath(in: insetBorder, exponent: 4.6)
+    let borderRad = insetBorder.width * 0.2237
+    let borderSquircle = CGPath(roundedRect: insetBorder, cornerWidth: borderRad, cornerHeight: borderRad, transform: nil)
     ctx.saveGState()
     ctx.addPath(borderSquircle)
     ctx.setLineWidth(max(1.2, s * 0.005))
@@ -230,32 +194,41 @@ func renderIcon(pixelSize: Int) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
-let specs: [(String, Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024)
+func makeICNSChunk(type: String, payload: Data) -> Data {
+    var chunk = Data()
+    chunk.append(contentsOf: type.utf8)
+    var length = UInt32(8 + payload.count).bigEndian
+    withUnsafeBytes(of: &length) { chunk.append(contentsOf: $0) }
+    chunk.append(payload)
+    return chunk
+}
+
+// Assemble modern PNG-backed .icns chunks (>= 128px).
+// Omitting legacy 16/32px chunks (ic04/ic05/ic11) prevents macOS 26/27 IconServices
+// from falling back to the gray compatibility platter at 16pt/32px (e.g. Spotlight).
+let png128 = renderIcon(pixelSize: 128)
+let png256 = renderIcon(pixelSize: 256)
+let png512 = renderIcon(pixelSize: 512)
+let png1024 = renderIcon(pixelSize: 1024)
+
+let chunks: [Data] = [
+    makeICNSChunk(type: "ic07", payload: png128),
+    makeICNSChunk(type: "ic08", payload: png256),
+    makeICNSChunk(type: "ic13", payload: png512),
+    makeICNSChunk(type: "ic09", payload: png512),
+    makeICNSChunk(type: "ic14", payload: png1024),
+    makeICNSChunk(type: "ic10", payload: png1024)
 ]
 
-for (name, px) in specs {
-    let png = renderIcon(pixelSize: px)
-    try png.write(to: iconsetDir.appendingPathComponent(name))
-}
+var body = Data()
+for c in chunks { body.append(c) }
+
+var icnsData = Data()
+icnsData.append(contentsOf: "icns".utf8)
+var totalLength = UInt32(8 + body.count).bigEndian
+withUnsafeBytes(of: &totalLength) { icnsData.append(contentsOf: $0) }
+icnsData.append(body)
 
 let icnsPath = resourcesDir.appendingPathComponent("AppIcon.icns")
-let proc = Process()
-proc.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-proc.arguments = ["-c", "icns", iconsetDir.path, "-o", icnsPath.path]
-try proc.run()
-proc.waitUntilExit()
-guard proc.terminationStatus == 0 else {
-    fputs("iconutil failed\n", stderr)
-    exit(1)
-}
-print("Generated \(icnsPath.path)")
+try icnsData.write(to: icnsPath, options: .atomic)
+print("Generated \(icnsPath.path) (\(icnsData.count) bytes)")
