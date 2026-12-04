@@ -49,14 +49,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let rootView = SettingsWindowView(store: store, onOpenHistory: onOpenHistory)
         let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = [.minSize]
         let win = NSWindow(contentViewController: hosting)
         win.title = "UsageCenter 设置"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.appearance = NSAppearance(named: .darkAqua)
-        win.setContentSize(NSSize(width: 860, height: 680))
-        win.minSize = NSSize(width: 780, height: 600)
+        win.minSize = NSSize(width: 900, height: 640)
+        win.setContentSize(NSSize(width: 960, height: 720))
         win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
@@ -104,6 +105,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
         let rootView = UsageHistoryWindowView(store: store)
         let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = [.minSize]
         let win = NSWindow(contentViewController: hosting)
         win.title = "用量历史"
         win.titleVisibility = .hidden

@@ -408,53 +408,123 @@ public enum ProviderUsageFetcher {
             )
         }
 
-        guard let curlURL = ExecutableLocator.locate(binaryName: "curl", customPath: customPath) else {
-            throw CLIRunnerError.binaryNotFound("curl")
-        }
-
         // 2. Primary: Read signed-in DSH account grant from ~/.dsh/.credentials.yaml
-        if let dshGrant = DSHCredentialReader.readDefaultGrant() {
-            let escapedTok = dshGrant.token
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            let curlConfig = """
-            url = "\(dshGrant.issuer)/api/v0/users/get_user_summary"
-            header = "x-dsh-auth-token: \(escapedTok)"
-            header = "Accept: application/json"
-            """
-            let result = try await LocalProcessRunner.run(
-                executableURL: curlURL,
-                arguments: ["--silent", "--show-error", "--max-time", "15", "--config", "-"],
-                stdinData: Data(curlConfig.utf8),
-                timeoutSeconds: 18
-            )
-            if !result.stdout.isEmpty {
-                return try DeepSeekCLIParser.parseBalanceOutput(result.stdout, sourceLabel: "DSH 已登录账户")
+        var dshAuthError: Error?
+        if let dshGrant = DSHCredentialReader.readDefaultGrant(),
+           let endpoint = URL(string: "\(dshGrant.issuer)/api/v0/users/get_user_summary") {
+            do {
+                let data = try await fetchHTTPData(
+                    url: endpoint,
+                    headers: [
+                        "x-dsh-auth-token": dshGrant.token,
+                        "Accept": "application/json"
+                    ]
+                )
+                return try DeepSeekCLIParser.parseBalanceOutput(data, sourceLabel: "DSH 已登录账户")
+            } catch let err as CLIParserError {
+                if case .unauthenticated = err {
+                    dshAuthError = err
+                } else {
+                    throw err
+                }
             }
         }
 
         // 3. Fallback: Keychain / Environment DEEPSEEK_API_KEY
-        if let apiKey = resolveDeepSeekAPIKey(override: keyOverride), !apiKey.isEmpty {
-            let escapedKey = apiKey
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            let curlConfig = """
-            url = "https://api.deepseek.com/user/balance"
-            header = "Authorization: Bearer \(escapedKey)"
-            header = "Accept: application/json"
-            """
-            let result = try await LocalProcessRunner.run(
-                executableURL: curlURL,
-                arguments: ["--silent", "--show-error", "--max-time", "15", "--config", "-"],
-                stdinData: Data(curlConfig.utf8),
-                timeoutSeconds: 18
+        if let apiKey = resolveDeepSeekAPIKey(override: keyOverride), !apiKey.isEmpty,
+           let endpoint = URL(string: "https://api.deepseek.com/user/balance") {
+            let data = try await fetchHTTPData(
+                url: endpoint,
+                headers: [
+                    "Authorization": "Bearer \(apiKey)",
+                    "Accept": "application/json"
+                ]
             )
-            if !result.stdout.isEmpty {
-                return try DeepSeekCLIParser.parseBalanceOutput(result.stdout, sourceLabel: "DeepSeek API Key")
+            return try DeepSeekCLIParser.parseBalanceOutput(data, sourceLabel: "DeepSeek API Key")
+        }
+
+        if let dshAuthError {
+            throw dshAuthError
+        }
+        throw CLIRunnerError.missingDeepSeekCredentials
+    }
+
+    private static func fetchHTTPData(
+        url: URL,
+        headers: [String: String],
+        timeoutSeconds: TimeInterval = 15
+    ) async throws -> Data {
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: timeoutSeconds
+        )
+        for (field, value) in headers {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
+
+        func isTransientOrHTML(_ data: Data, statusCode: Int) -> Bool {
+            if statusCode == 429 || statusCode >= 500 {
+                return true
+            }
+            if let text = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               text.hasPrefix("<") || text.localizedCaseInsensitiveContains("<html") {
+                return true
+            }
+            return false
+        }
+
+        func perform(using session: URLSession) async throws -> (Data, Int) {
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+            return (data, code)
+        }
+
+        let finalData: Data
+        let finalStatus: Int
+
+        do {
+            let (data, status) = try await perform(using: .shared)
+            if isTransientOrHTML(data, statusCode: status) {
+                let directSession = makeDirectSession(timeoutSeconds: timeoutSeconds)
+                defer { directSession.finishTasksAndInvalidate() }
+                if let retry = try? await perform(using: directSession),
+                   !isTransientOrHTML(retry.0, statusCode: retry.1) {
+                    (finalData, finalStatus) = retry
+                } else {
+                    (finalData, finalStatus) = (data, status)
+                }
+            } else {
+                (finalData, finalStatus) = (data, status)
+            }
+        } catch {
+            let directSession = makeDirectSession(timeoutSeconds: timeoutSeconds)
+            defer { directSession.finishTasksAndInvalidate() }
+            do {
+                (finalData, finalStatus) = try await perform(using: directSession)
+            } catch {
+                throw CLIRunnerError.executionFailed("DeepSeek 网络请求失败：\(error.localizedDescription)")
             }
         }
 
-        throw CLIRunnerError.missingDeepSeekCredentials
+        if finalStatus == 401 || finalStatus == 403 {
+            if (try? JSONSerialization.jsonObject(with: finalData)) == nil {
+                throw CLIParserError.unauthenticated("DSH 登录状态已失效（HTTP \(finalStatus)），请在 DSH 中重新登录")
+            }
+        } else if finalStatus == 429 {
+            throw CLIRunnerError.executionFailed("DeepSeek 接口触发频率限制（HTTP 429），稍后自动重试")
+        }
+
+        return finalData
+    }
+
+    private static func makeDirectSession(timeoutSeconds: TimeInterval) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = timeoutSeconds
+        config.timeoutIntervalForResource = timeoutSeconds + 3
+        return URLSession(configuration: config)
     }
 
     private static func resolveDeepSeekAPIKey(override: String?) -> String? {

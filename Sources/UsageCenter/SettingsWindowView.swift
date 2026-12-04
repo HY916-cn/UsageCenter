@@ -19,7 +19,7 @@ struct SettingsWindowView: View {
             .padding(.top, 38)
             .padding(.bottom, 18)
         }
-        .frame(minWidth: 800, idealWidth: 860, minHeight: 620, idealHeight: 680)
+        .frame(minWidth: 900, idealWidth: 960, minHeight: 640, idealHeight: 720)
         .applyDarkLiquidGlassTheme()
         .onAppear {
             store.refreshLaunchAtLoginStatus()
@@ -78,7 +78,7 @@ struct SettingsWindowView: View {
             Spacer()
         }
         .padding(10)
-        .frame(width: 196)
+        .frame(width: 204)
         .frame(maxHeight: .infinity)
         .liquidGlassSurface(cornerRadius: 20)
     }
@@ -131,14 +131,18 @@ struct SettingsWindowView: View {
     @ViewBuilder
     private var menuAndPopoverPage: some View {
         glassCard("实时预览") {
+            let previewImg = StatusSegmentRenderer.renderCompositePreviewImage(
+                preferences: store.preferences,
+                snapshots: store.snapshots
+            )
             HStack {
-                Spacer()
-                Image(nsImage: StatusSegmentRenderer.renderCompositePreviewImage(
-                    preferences: store.preferences,
-                    snapshots: store.snapshots
-                ))
-                .interpolation(.high)
-                Spacer()
+                Spacer(minLength: 8)
+                Image(nsImage: previewImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: previewImg.size.width, maxHeight: previewImg.size.height)
+                Spacer(minLength: 8)
             }
             .frame(minHeight: 40)
             .padding(.vertical, 4)
@@ -261,8 +265,8 @@ struct SettingsWindowView: View {
                 HStack(spacing: 14) {
                     inlineSubControl(
                         label: "样式",
-                        labelWidth: 28,
-                        dropdownWidth: 126,
+                        labelWidth: 30,
+                        dropdownWidth: 138,
                         selection: Binding<SegmentDisplayStyle?>(
                             get: { section.styleOverride },
                             set: { val in store.preferences.updateSection(provider) { $0.styleOverride = val } }
@@ -273,8 +277,8 @@ struct SettingsWindowView: View {
                     if provider.isQuotaProvider {
                         inlineSubControl(
                             label: "窗口",
-                            labelWidth: 28,
-                            dropdownWidth: 108,
+                            labelWidth: 30,
+                            dropdownWidth: 116,
                             selection: Binding(
                                 get: { section.windowVisibility },
                                 set: { val in store.preferences.updateSection(provider) { $0.windowVisibility = val } }
@@ -284,8 +288,8 @@ struct SettingsWindowView: View {
                     } else {
                         inlineSubControl(
                             label: "币种",
-                            labelWidth: 28,
-                            dropdownWidth: 108,
+                            labelWidth: 30,
+                            dropdownWidth: 116,
                             selection: $store.preferences.deepSeekCurrencyPreference,
                             choices: [
                                 DropdownChoice(title: "自动", value: "AUTO"),
@@ -298,8 +302,8 @@ struct SettingsWindowView: View {
                     if provider == .antigravity {
                         inlineSubControl(
                             label: "模型组",
-                            labelWidth: 38,
-                            dropdownWidth: 126,
+                            labelWidth: 42,
+                            dropdownWidth: 138,
                             selection: $store.preferences.antigravityGroup,
                             choices: AntigravityGroupPreference.allCases.map { DropdownChoice(title: $0.localizedName, value: $0) }
                         )
@@ -367,6 +371,8 @@ struct SettingsWindowView: View {
                             Text(detected)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.green)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         } else {
                             Text("未找到 \(provider.defaultBinaryName)")
                                 .font(.caption)
@@ -573,7 +579,7 @@ struct SettingsWindowView: View {
             UniformDropdown(
                 selection: selection,
                 choices: choices,
-                width: 212,
+                width: 228,
                 height: 28
             )
         }
