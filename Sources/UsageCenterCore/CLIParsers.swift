@@ -100,6 +100,12 @@ public enum ClaudeCLIParser {
         public let loggedIn: Bool
         public let subscriptionType: String?
         public let authMethod: String?
+
+        public init(loggedIn: Bool, subscriptionType: String?, authMethod: String?) {
+            self.loggedIn = loggedIn
+            self.subscriptionType = subscriptionType
+            self.authMethod = authMethod
+        }
     }
 
     public static func parseAuthStatus(_ data: Data) -> AuthInfo? {
@@ -136,11 +142,14 @@ public enum ClaudeCLIParser {
         let clean = ANSIStripper.strip(contentText)
         if clean.localizedCaseInsensitiveContains("not logged in")
             || clean.localizedCaseInsensitiveContains("please run /login") {
-            throw CLIParserError.unauthenticated("Claude CLI 未登录，请先在终端执行 claude login")
+            throw CLIParserError.unauthenticated("Claude CLI 未登录，请先在终端执行 claude auth login")
         }
 
         let windows = parseWindows(from: clean, referenceDate: referenceDate)
         guard !windows.isEmpty else {
+            if let authInfo, !authInfo.loggedIn {
+                throw CLIParserError.unauthenticated("Claude CLI 登录已失效，请先在终端执行 claude auth login")
+            }
             throw CLIParserError.invalidFormat("未能从 Claude CLI 解析出 5小时/周配额窗口")
         }
 
@@ -160,7 +169,7 @@ public enum ClaudeCLIParser {
     }
 
     private static func parseWindows(from text: String, referenceDate: Date) -> [QuotaWindow] {
-        let pattern = #"^([^\n:]+):\s*(\d{1,3})%\s*(used|remaining|left)(?:\s*[·•\-|]\s*resets\s+(.+))?$"#
+        let pattern = #"^([^\n:]+):\s*(\d{1,3})%\s*(used|remaining|left)(?:\s*[·•\-|][^\n]*?resets\s+([^\n·•|]+))?(?:\s*[·•\-|][^\n]*)?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines, .caseInsensitive]) else {
             return []
         }

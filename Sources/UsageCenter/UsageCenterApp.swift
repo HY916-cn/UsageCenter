@@ -404,7 +404,33 @@ struct UsageCenterMain {
                 rejectedHTML = true
             }
             precondition(rejectedHTML, "DeepSeekCLIParser must reject HTML 502 error pages")
-            print("[OK] Multi-cycle history analytics, reset flap filtering, HTML error rejection, & burn-rate projection verified")
+
+            // Verify Claude CLI 2.1.341+ weekly line with "· day X of 7 · resets ..." and logged-out detection
+            let claudeSample = """
+            Current session: 15% used
+            Current week (all models): 42% used · day 3 of 7 · resets Dec 20 at 1pm (Asia/Shanghai)
+            Current week (Fable): 5% used · resets Dec 20 at 1pm (Asia/Shanghai)
+            """
+            let claudeSnap = try! ClaudeCLIParser.parseUsageOutput(
+                Data(claudeSample.utf8),
+                authInfo: ClaudeCLIParser.AuthInfo(loggedIn: true, subscriptionType: "team", authMethod: "claude.ai"),
+                referenceDate: now
+            )
+            let claudePair = claudeSnap.resolvedWindows(antigravityGroup: .auto)
+            precondition(claudePair.fiveHour?.usedPercent == 15 && claudePair.weekly?.usedPercent == 42 && claudePair.weekly?.resetsAt != nil, "Claude parser must match 'Current week (all models)' with intermediate 'day X of 7' segment")
+
+            var caughtLoggedOut = false
+            do {
+                _ = try ClaudeCLIParser.parseUsageOutput(
+                    Data("Estimated cost:        $0.0000\nUsage:                 0 input, 0 output".utf8),
+                    authInfo: ClaudeCLIParser.AuthInfo(loggedIn: false, subscriptionType: nil, authMethod: "none"),
+                    referenceDate: now
+                )
+            } catch CLIParserError.unauthenticated {
+                caughtLoggedOut = true
+            } catch {}
+            precondition(caughtLoggedOut, "Claude parser must surface unauthenticated error when authInfo.loggedIn is false")
+            print("[OK] Multi-cycle history analytics, reset flap filtering, HTML error rejection, Claude 2.1.341+ parsing, & burn-rate projection verified")
         }
 
         // 4. Live CLI + DSH Check
