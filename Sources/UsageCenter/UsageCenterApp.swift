@@ -430,7 +430,37 @@ struct UsageCenterMain {
                 caughtLoggedOut = true
             } catch {}
             precondition(caughtLoggedOut, "Claude parser must surface unauthenticated error when authInfo.loggedIn is false")
-            print("[OK] Multi-cycle history analytics, reset flap filtering, HTML error rejection, Claude 2.1.341+ parsing, & burn-rate projection verified")
+
+            // Verify plan name mappings, missing-5h hiding, and CLI error warning state
+            precondition(CodexCLIParser.formatPlanDisplayName("prolite") == "Pro 5x", "prolite must map to Pro 5x")
+            precondition(CodexCLIParser.formatPlanDisplayName("pro") == "Pro 20x", "pro must map to Pro 20x")
+            precondition(CodexCLIParser.formatPlanDisplayName("plus") == "Plus", "plus must map to Plus")
+            precondition(ClaudeCLIParser.formatSubscriptionDisplayName("max_5x") == "Max 5x", "max_5x must map to Max 5x")
+            precondition(ClaudeCLIParser.formatSubscriptionDisplayName("max_20x") == "Max 20x", "max_20x must map to Max 20x")
+
+            let weeklyOnlySnap = ProviderSnapshot(
+                provider: .chatgpt,
+                accountLabel: "ChatGPT Pro 5x",
+                windows: [QuotaWindow(id: "codex-primary", title: "每周配额", kind: .weekly, usedPercent: 10, durationMinutes: 10_080, resetsAt: now.addingTimeInterval(3 * 86_400))],
+                isLoading: false
+            )
+            let weeklyOnlyLayout = StatusSegmentRenderer.buildLayout(
+                config: ProviderSectionConfig(provider: .chatgpt, windowVisibility: .both),
+                snapshot: weeklyOnlySnap,
+                preferences: UsageCenterPreferences(),
+                now: now
+            )
+            precondition(weeklyOnlyLayout.units.count == 1 && weeklyOnlyLayout.units[0].captionText == "7d", "Missing 5h window must be hidden in menu bar")
+
+            let failedCLISnap = ProviderSnapshot(provider: .claude, isLoading: false, errorMessage: "CLI unavailable")
+            let failedLayout = StatusSegmentRenderer.buildLayout(
+                config: ProviderSectionConfig(provider: .claude, windowVisibility: .both),
+                snapshot: failedCLISnap,
+                preferences: UsageCenterPreferences(),
+                now: now
+            )
+            precondition(failedLayout.isError && failedLayout.units.allSatisfy { $0.attention == .warning }, "Failed CLI fetch must render yellow warning state")
+            print("[OK] Multi-cycle history analytics, plan mapping, missing-5h hiding, CLI warning, & Claude 2.1.341+ parsing verified")
         }
 
         // 4. Live CLI + DSH Check

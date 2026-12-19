@@ -501,22 +501,82 @@ struct SettingsWindowView: View {
 
     // MARK: - 6. Developer
 
+    @ViewBuilder
     private var developerPage: some View {
-        glassCard("开发者预览") {
-            Toggle("菜单栏模拟预览", isOn: $store.preferences.developerPreviewEnabled)
+        glassCard("实时菜单栏预览") {
+            let previewImg = StatusSegmentRenderer.renderCompositePreviewImage(
+                preferences: store.preferences,
+                snapshots: store.snapshots
+            )
+            HStack {
+                Spacer(minLength: 8)
+                Image(nsImage: previewImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: previewImg.size.width, maxHeight: previewImg.size.height)
+                Spacer(minLength: 8)
+            }
+            .frame(minHeight: 40)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        }
+
+        glassCard("菜单栏模拟测试") {
+            Toggle("启用菜单栏模拟预览", isOn: $store.preferences.developerPreviewEnabled)
+
+            settingDropdownRow(
+                "模拟场景",
+                selection: $store.preferences.developerPreviewScenario,
+                choices: DeveloperPreviewScenario.allCases.map { DropdownChoice(title: $0.localizedName, value: $0) }
+            )
+
+            settingDropdownRow(
+                "作用平台",
+                selection: $store.preferences.developerPreviewTarget,
+                choices: DeveloperPreviewTarget.allCases.map { DropdownChoice(title: $0.localizedName, value: $0) }
+            )
 
             HStack {
                 Text("剩余配额 \(Int(store.preferences.developerPreviewRemaining.rounded()))%")
-                    .frame(width: 120, alignment: .leading)
+                    .monospacedDigit()
+                    .frame(width: 140, alignment: .leading)
                 Slider(value: $store.preferences.developerPreviewRemaining, in: 0...100, step: 1)
             }
 
             HStack {
                 Text("剩余时间 \(Int(store.preferences.developerPreviewTimeRemaining.rounded()))%")
-                    .frame(width: 120, alignment: .leading)
+                    .monospacedDigit()
+                    .frame(width: 140, alignment: .leading)
                 Slider(value: $store.preferences.developerPreviewTimeRemaining, in: 0...100, step: 1)
             }
 
+            HStack {
+                Text(String(format: "DeepSeek 余额 ¥%.2f", store.preferences.developerPreviewDeepSeekBalance))
+                    .monospacedDigit()
+                    .frame(width: 140, alignment: .leading)
+                Slider(value: $store.preferences.developerPreviewDeepSeekBalance, in: 0...100, step: 0.5)
+            }
+
+            HStack(spacing: 10) {
+                Button("重置模拟参数") {
+                    store.resetDeveloperPreview()
+                }
+                .buttonStyle(.glass)
+
+                Button("强制刷新全部平台") {
+                    Task { await store.refreshAll() }
+                }
+                .buttonStyle(.glass)
+
+                Button("发送测试通知") {
+                    store.sendTestNotification()
+                }
+                .buttonStyle(.glass)
+            }
+        }
+
+        glassCard("演示历史数据") {
             HStack(spacing: 10) {
                 Button("生成 14 天多周期演示历史") {
                     store.generateDemoHistory()
@@ -539,7 +599,7 @@ struct SettingsWindowView: View {
                 UsageCenterAppIconView(size: 56)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("UsageCenter 1.4.7")
+                    Text("UsageCenter 1.4.8")
                         .font(.title3.weight(.bold))
                     Text("Claude · ChatGPT · Antigravity · DeepSeek (DSH)")
                         .font(.caption)

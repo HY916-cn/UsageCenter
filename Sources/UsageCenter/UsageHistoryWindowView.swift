@@ -142,6 +142,11 @@ struct UsageHistoryWindowView: View {
                 if activeProvider == .antigravity, snapshot.windows.count > 1 {
                     let isThirdParty = !(activeWindow?.groupName?.lowercased().contains("gemini") ?? true)
                     let currentKind: WindowKind = (activeWindow?.kind == .fiveHour) ? .fiveHour : .weekly
+                    let groupWindows = snapshot.windows.filter {
+                        (!(($0.groupName ?? "").lowercased().contains("gemini")) == isThirdParty)
+                    }
+                    let hasBothKinds = groupWindows.contains(where: { $0.kind == .fiveHour })
+                        && groupWindows.contains(where: { $0.kind == .weekly })
 
                     HStack(spacing: 8) {
                         capsulePair(
@@ -158,15 +163,17 @@ struct UsageHistoryWindowView: View {
                             }
                         }
 
-                        capsulePair(
-                            items: [("5h", WindowKind.fiveHour), ("7d", WindowKind.weekly)],
-                            selected: currentKind
-                        ) { pickKind in
-                            if let target = snapshot.windows.first(where: {
-                                (!(($0.groupName ?? "").lowercased().contains("gemini")) == isThirdParty) && $0.kind == pickKind
-                            }) ?? snapshot.windows.first(where: { $0.kind == pickKind }) {
-                                store.historyWindowID = target.id
-                                store.hoveredQuotaPointID = nil
+                        if hasBothKinds {
+                            capsulePair(
+                                items: [("5h", WindowKind.fiveHour), ("7d", WindowKind.weekly)],
+                                selected: currentKind
+                            ) { pickKind in
+                                if let target = snapshot.windows.first(where: {
+                                    (!(($0.groupName ?? "").lowercased().contains("gemini")) == isThirdParty) && $0.kind == pickKind
+                                }) ?? snapshot.windows.first(where: { $0.kind == pickKind }) {
+                                    store.historyWindowID = target.id
+                                    store.hoveredQuotaPointID = nil
+                                }
                             }
                         }
                     }

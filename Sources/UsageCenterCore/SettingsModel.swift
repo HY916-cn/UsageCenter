@@ -157,6 +157,58 @@ public struct ProviderSectionConfig: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
+public enum DeveloperPreviewScenario: String, CaseIterable, Codable, Identifiable, Sendable {
+    case normal
+    case noFiveHour
+    case unstarted
+    case cliError
+    case staleError
+    case lowQuota
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .normal: return "正常双窗口（5h + 7d）"
+        case .noFiveHour: return "无 5h 额度套餐（仅 7d）"
+        case .unstarted: return "未开始计时（100% 满条）"
+        case .cliError: return "CLI 读取失败（标黄警告）"
+        case .staleError: return "缓存过期 + CLI 失败"
+        case .lowQuota: return "低配额警戒（红/黄）"
+        }
+    }
+}
+
+public enum DeveloperPreviewTarget: String, CaseIterable, Codable, Identifiable, Sendable {
+    case all
+    case claude
+    case chatgpt
+    case antigravity
+    case deepseek
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .all: return "全部平台"
+        case .claude: return "仅 Claude"
+        case .chatgpt: return "仅 ChatGPT"
+        case .antigravity: return "仅 Antigravity"
+        case .deepseek: return "仅 DeepSeek"
+        }
+    }
+
+    public func matches(_ provider: ProviderID) -> Bool {
+        switch self {
+        case .all: return true
+        case .claude: return provider == .claude
+        case .chatgpt: return provider == .chatgpt
+        case .antigravity: return provider == .antigravity
+        case .deepseek: return provider == .deepseek
+        }
+    }
+}
+
 public struct UsageCenterPreferences: Codable, Equatable, Sendable {
     public var sections: [ProviderSectionConfig]
     public var globalStyle: SegmentDisplayStyle
@@ -178,6 +230,9 @@ public struct UsageCenterPreferences: Codable, Equatable, Sendable {
     public var developerPreviewEnabled: Bool
     public var developerPreviewRemaining: Double
     public var developerPreviewTimeRemaining: Double
+    public var developerPreviewScenario: DeveloperPreviewScenario
+    public var developerPreviewTarget: DeveloperPreviewTarget
+    public var developerPreviewDeepSeekBalance: Double
 
     public init(
         sections: [ProviderSectionConfig] = ProviderID.allCases.map { ProviderSectionConfig(provider: $0) },
@@ -198,7 +253,10 @@ public struct UsageCenterPreferences: Codable, Equatable, Sendable {
         notifyOnOverPace: Bool = true,
         developerPreviewEnabled: Bool = false,
         developerPreviewRemaining: Double = 72,
-        developerPreviewTimeRemaining: Double = 55
+        developerPreviewTimeRemaining: Double = 55,
+        developerPreviewScenario: DeveloperPreviewScenario = .normal,
+        developerPreviewTarget: DeveloperPreviewTarget = .all,
+        developerPreviewDeepSeekBalance: Double = 36.44
     ) {
         self.sections = Self.normalizedSections(sections)
         self.globalStyle = globalStyle
@@ -219,6 +277,39 @@ public struct UsageCenterPreferences: Codable, Equatable, Sendable {
         self.developerPreviewEnabled = developerPreviewEnabled
         self.developerPreviewRemaining = developerPreviewRemaining
         self.developerPreviewTimeRemaining = developerPreviewTimeRemaining
+        self.developerPreviewScenario = developerPreviewScenario
+        self.developerPreviewTarget = developerPreviewTarget
+        self.developerPreviewDeepSeekBalance = developerPreviewDeepSeekBalance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawSections = try c.decodeIfPresent([ProviderSectionConfig].self, forKey: .sections)
+            ?? ProviderID.allCases.map { ProviderSectionConfig(provider: $0) }
+        self.sections = Self.normalizedSections(rawSections)
+        self.globalStyle = try c.decodeIfPresent(SegmentDisplayStyle.self, forKey: .globalStyle) ?? .compactBar
+        self.percentMode = try c.decodeIfPresent(QuotaPercentMode.self, forKey: .percentMode) ?? .remaining
+        self.timeDisplayMode = try c.decodeIfPresent(TimeDisplayMode.self, forKey: .timeDisplayMode) ?? .hidden
+        self.showsDividers = try c.decodeIfPresent(Bool.self, forKey: .showsDividers) ?? true
+        self.monospacedDigits = try c.decodeIfPresent(Bool.self, forKey: .monospacedDigits) ?? true
+        self.antigravityGroup = try c.decodeIfPresent(AntigravityGroupPreference.self, forKey: .antigravityGroup) ?? .auto
+        self.deepSeekCurrencyPreference = try c.decodeIfPresent(String.self, forKey: .deepSeekCurrencyPreference) ?? "AUTO"
+        self.deepSeekCustomCommand = try c.decodeIfPresent(String.self, forKey: .deepSeekCustomCommand) ?? ""
+        self.refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 60
+        let rawPopover = try c.decodeIfPresent([PopoverSectionKind].self, forKey: .popoverSections) ?? PopoverSectionKind.allCases
+        self.popoverSections = Self.normalizedPopoverSections(rawPopover)
+        self.hiddenPopoverSections = try c.decodeIfPresent(Set<PopoverSectionKind>.self, forKey: .hiddenPopoverSections) ?? []
+        self.historyRetention = try c.decodeIfPresent(HistoryRetentionPolicy.self, forKey: .historyRetention) ?? .days90
+        self.notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? false
+        let rawLow = try c.decodeIfPresent(Int.self, forKey: .lowQuotaThreshold) ?? 20
+        self.lowQuotaThreshold = min(50, max(5, rawLow))
+        self.notifyOnOverPace = try c.decodeIfPresent(Bool.self, forKey: .notifyOnOverPace) ?? true
+        self.developerPreviewEnabled = try c.decodeIfPresent(Bool.self, forKey: .developerPreviewEnabled) ?? false
+        self.developerPreviewRemaining = try c.decodeIfPresent(Double.self, forKey: .developerPreviewRemaining) ?? 72
+        self.developerPreviewTimeRemaining = try c.decodeIfPresent(Double.self, forKey: .developerPreviewTimeRemaining) ?? 55
+        self.developerPreviewScenario = try c.decodeIfPresent(DeveloperPreviewScenario.self, forKey: .developerPreviewScenario) ?? .normal
+        self.developerPreviewTarget = try c.decodeIfPresent(DeveloperPreviewTarget.self, forKey: .developerPreviewTarget) ?? .all
+        self.developerPreviewDeepSeekBalance = try c.decodeIfPresent(Double.self, forKey: .developerPreviewDeepSeekBalance) ?? 36.44
     }
 
     public var enabledSections: [ProviderSectionConfig] {

@@ -155,7 +155,7 @@ public enum ClaudeCLIParser {
 
         let label: String
         if let sub = authInfo?.subscriptionType, !sub.isEmpty {
-            label = "Claude \(sub.capitalized)"
+            label = "Claude \(formatSubscriptionDisplayName(sub))"
         } else {
             label = "Claude Subscription"
         }
@@ -166,6 +166,25 @@ public enum ClaudeCLIParser {
             windows: windows,
             updatedAt: referenceDate
         )
+    }
+
+    public static func formatSubscriptionDisplayName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        if normalized.contains("max20x") { return "Max 20x" }
+        if normalized.contains("max5x") { return "Max 5x" }
+        switch normalized {
+        case "prolite": return "Pro 5x"
+        case "max": return "Max"
+        case "pro": return "Pro"
+        case "team": return "Team"
+        case "enterprise": return "Enterprise"
+        case "free": return "Free"
+        default: return trimmed.capitalized
+        }
     }
 
     private static func parseWindows(from text: String, referenceDate: Date) -> [QuotaWindow] {
@@ -338,13 +357,13 @@ public enum CodexCLIParser {
             let type = account["type"] as? String
             let plan = account["planType"] as? String
             if type == "chatgpt", let plan, !plan.isEmpty {
-                accountLabel = "ChatGPT \(plan.capitalized)"
+                accountLabel = "ChatGPT \(formatPlanDisplayName(plan))"
             } else if type == "apiKey" {
                 accountLabel = "OpenAI API Key"
             }
         } else if let rateLimits = rateLimitsResult["rateLimits"] as? [String: Any],
                   let plan = rateLimits["planType"] as? String, !plan.isEmpty {
-            accountLabel = "ChatGPT \(plan.capitalized)"
+            accountLabel = "ChatGPT \(formatPlanDisplayName(plan))"
         }
 
         var windows: [QuotaWindow] = []
@@ -375,6 +394,26 @@ public enum CodexCLIParser {
             tokenActivity: tokenActivity,
             updatedAt: referenceDate
         )
+    }
+
+    public static func formatPlanDisplayName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        switch normalized {
+        case "prolite", "pro5x": return "Pro 5x"
+        case "pro", "pro20x": return "Pro 20x"
+        case "plus": return "Plus"
+        case "team": return "Team"
+        case "business": return "Business"
+        case "enterprise": return "Enterprise"
+        case "edu": return "Edu"
+        case "go": return "Go"
+        case "free": return "Free"
+        default: return trimmed.capitalized
+        }
     }
 
     private static func parseTokenActivity(_ result: [String: Any]) -> TokenActivitySnapshot? {

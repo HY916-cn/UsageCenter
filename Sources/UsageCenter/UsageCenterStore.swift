@@ -352,6 +352,30 @@ final class UsageCenterStore: ObservableObject {
         preferences = UsageCenterPreferences()
     }
 
+    func resetDeveloperPreview() {
+        preferences.developerPreviewScenario = .normal
+        preferences.developerPreviewTarget = .all
+        preferences.developerPreviewRemaining = 72
+        preferences.developerPreviewTimeRemaining = 55
+        preferences.developerPreviewDeepSeekBalance = 36.44
+    }
+
+    func sendTestNotification() {
+        let content = UNMutableNotificationContent()
+        content.title = "UsageCenter 测试通知"
+        content.body = "当前通知通道正常，低配额阈值 \(preferences.lowQuotaThreshold)%"
+        let req = UNNotificationRequest(identifier: "usagecenter-dev-test-\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req) { [weak self] error in
+            Task { @MainActor [weak self] in
+                if let error {
+                    self?.statusBannerMessage = "发送测试通知失败：\(error.localizedDescription)"
+                } else {
+                    self?.statusBannerMessage = "已发送测试通知"
+                }
+            }
+        }
+    }
+
     private func persistPreferences() {
         guard let encoded = try? JSONEncoder().encode(preferences) else { return }
         UserDefaults.standard.set(encoded, forKey: Self.preferencesKey)

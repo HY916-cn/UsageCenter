@@ -26,6 +26,7 @@ enum StatusSegmentRenderer {
         let style: SegmentDisplayStyle
         let size: NSSize
         let isStale: Bool
+        let isError: Bool
     }
 
     private static let barWidth: CGFloat = 22.0
@@ -47,21 +48,77 @@ enum StatusSegmentRenderer {
         let showsDetailedTime = config.showsResetTimeInMenuBar && preferences.timeDisplayMode != .hidden
         let quotaSlotKind: UnitSlotKind = .quota(showsDetailedTime: showsDetailedTime)
 
-        if preferences.developerPreviewEnabled {
+        if preferences.developerPreviewEnabled && preferences.developerPreviewTarget.matches(config.provider) {
+            let scenario = preferences.developerPreviewScenario
             if config.provider == .deepseek {
-                let unit = MetricUnit(slotKind: .balance, primaryText: "¥36.44", captionText: "余额", quotaPercent: 72, timePercent: nil, attention: .normal)
+                let balVal = max(0, preferences.developerPreviewDeepSeekBalance)
+                let balStr = String(format: "¥%.2f", balVal)
+                let isErr = (scenario == .cliError || scenario == .staleError)
+                let isStale = (scenario == .staleError)
+                let primary = (scenario == .cliError) ? "--" : balStr
+                let att: QuotaAttentionLevel
+                if isErr {
+                    att = .warning
+                } else if scenario == .lowQuota || balVal <= 1 {
+                    att = .critical
+                } else if balVal < 10 {
+                    att = .warning
+                } else {
+                    att = .normal
+                }
+                let unit = MetricUnit(
+                    slotKind: .balance,
+                    primaryText: primary,
+                    captionText: "余额",
+                    quotaPercent: nil,
+                    timePercent: nil,
+                    attention: att
+                )
                 let w = computeTotalWidth(units: [unit], style: .statsMini)
-                return SegmentLayout(units: [unit], style: .statsMini, size: NSSize(width: w, height: barHeight), isStale: false)
+                return SegmentLayout(units: [unit], style: .statsMini, size: NSSize(width: w, height: barHeight), isStale: isStale, isError: isErr)
             }
-            let q = Int(preferences.developerPreviewRemaining.rounded())
-            let t = preferences.developerPreviewTimeRemaining
-            let att: QuotaAttentionLevel = q < 20 ? .critical : (Double(q) < t ? .warning : .normal)
-            let u1 = MetricUnit(slotKind: quotaSlotKind, primaryText: "\(q)%", captionText: "5h", quotaPercent: Double(q), timePercent: t, attention: att)
-            let u2 = MetricUnit(slotKind: quotaSlotKind, primaryText: "\(max(0, q - 8))%", captionText: "7d", quotaPercent: Double(max(0, q - 8)), timePercent: min(100, t + 15), attention: att)
-            let units = (config.windowVisibility == .both) ? [u1, u2] : [u1]
+
+            let isErr = (scenario == .cliError || scenario == .staleError)
+            let isStale = (scenario == .staleError)
+            let units: [MetricUnit]
+
+            switch scenario {
+            case .cliError:
+                let u1 = MetricUnit(slotKind: quotaSlotKind, primaryText: "--", captionText: "5h", quotaPercent: nil, timePercent: nil, attention: .warning)
+                let u2 = MetricUnit(slotKind: quotaSlotKind, primaryText: "--", captionText: "7d", quotaPercent: nil, timePercent: nil, attention: .warning)
+                units = (config.windowVisibility == .both) ? [u1, u2] : [u1]
+
+            case .noFiveHour:
+                let q = Int(preferences.developerPreviewRemaining.rounded())
+                let t = preferences.developerPreviewTimeRemaining
+                let att: QuotaAttentionLevel = q < preferences.lowQuotaThreshold ? .critical : (Double(q) < t ? .warning : .normal)
+                let u7 = MetricUnit(slotKind: quotaSlotKind, primaryText: "\(q)%", captionText: "7d", quotaPercent: Double(q), timePercent: t, attention: att)
+                units = [u7]
+
+            case .unstarted:
+                let u1 = MetricUnit(slotKind: quotaSlotKind, primaryText: "100%", captionText: "5h", quotaPercent: 100, timePercent: 100, attention: .normal)
+                let u2 = MetricUnit(slotKind: quotaSlotKind, primaryText: "100%", captionText: "7d", quotaPercent: 100, timePercent: 100, attention: .normal)
+                units = (config.windowVisibility == .both) ? [u1, u2] : [u1]
+
+            case .lowQuota:
+                let u1 = MetricUnit(slotKind: quotaSlotKind, primaryText: "12%", captionText: "5h", quotaPercent: 12, timePercent: 64, attention: .critical)
+                let u2 = MetricUnit(slotKind: quotaSlotKind, primaryText: "28%", captionText: "7d", quotaPercent: 28, timePercent: 72, attention: .warning)
+                units = (config.windowVisibility == .both) ? [u1, u2] : [u1]
+
+            case .normal, .staleError:
+                let q = Int(preferences.developerPreviewRemaining.rounded())
+                let t = preferences.developerPreviewTimeRemaining
+                let att: QuotaAttentionLevel = isErr ? .warning : (q < preferences.lowQuotaThreshold ? .critical : (Double(q) < t ? .warning : .normal))
+                let u1 = MetricUnit(slotKind: quotaSlotKind, primaryText: "\(q)%", captionText: "5h", quotaPercent: Double(q), timePercent: t, attention: att)
+                let u2 = MetricUnit(slotKind: quotaSlotKind, primaryText: "\(max(0, q - 8))%", captionText: "7d", quotaPercent: Double(max(0, q - 8)), timePercent: min(100, t + 15), attention: att)
+                units = (config.windowVisibility == .both) ? [u1, u2] : [u1]
+            }
+
             let w = computeTotalWidth(units: units, style: style)
-            return SegmentLayout(units: units, style: style, size: NSSize(width: w, height: barHeight), isStale: false)
+            return SegmentLayout(units: units, style: style, size: NSSize(width: w, height: barHeight), isStale: isStale, isError: isErr)
         }
+
+        let hasCLIError = (snapshot.errorMessage != nil && !snapshot.isLoading)
 
         if config.provider == .deepseek {
             let mainText: String
@@ -69,13 +126,17 @@ enum StatusSegmentRenderer {
             if let bal = snapshot.preferredBalance(currencyPreference: preferences.deepSeekCurrencyPreference) {
                 mainText = bal.formattedTotal
                 let amount = bal.numericTotal
-                attention = (snapshot.isAvailable == false || amount <= 1) ? .critical : (amount < 10 ? .warning : .normal)
+                if hasCLIError {
+                    attention = .warning
+                } else {
+                    attention = (snapshot.isAvailable == false || amount <= 1) ? .critical : (amount < 10 ? .warning : .normal)
+                }
             } else if snapshot.isLoading {
                 mainText = "…"
                 attention = .normal
             } else {
                 mainText = "--"
-                attention = .normal
+                attention = hasCLIError ? .warning : .normal
             }
 
             let unit = MetricUnit(
@@ -91,7 +152,8 @@ enum StatusSegmentRenderer {
                 units: [unit],
                 style: .statsMini,
                 size: NSSize(width: width, height: barHeight),
-                isStale: snapshot.isStale
+                isStale: snapshot.isStale,
+                isError: hasCLIError
             )
         }
 
@@ -107,7 +169,7 @@ enum StatusSegmentRenderer {
                     captionText: tag,
                     quotaPercent: nil,
                     timePercent: nil,
-                    attention: .normal
+                    attention: hasCLIError ? .warning : .normal
                 )
             }
             let pct = window.displayPercent(mode: preferences.percentMode)
@@ -128,22 +190,37 @@ enum StatusSegmentRenderer {
                 captionText: caption,
                 quotaPercent: Double(pct),
                 timePercent: timeVal,
-                attention: window.attentionLevel(at: now, criticalBelow: preferences.lowQuotaThreshold)
+                attention: hasCLIError ? .warning : window.attentionLevel(at: now, criticalBelow: preferences.lowQuotaThreshold)
             )
         }
 
         let units: [MetricUnit]
         switch config.windowVisibility {
         case .both:
-            units = [
-                makeUnit(window: pair.fiveHour, tag: "5h"),
-                makeUnit(window: pair.weekly, tag: "7d")
-            ]
+            if snapshot.hasData {
+                var activeUnits: [MetricUnit] = []
+                if let fiveHour = pair.fiveHour {
+                    activeUnits.append(makeUnit(window: fiveHour, tag: "5h"))
+                }
+                if let weekly = pair.weekly {
+                    activeUnits.append(makeUnit(window: weekly, tag: "7d"))
+                }
+                units = activeUnits.isEmpty ? [makeUnit(window: nil, tag: "7d")] : activeUnits
+            } else {
+                units = [
+                    makeUnit(window: pair.fiveHour, tag: "5h"),
+                    makeUnit(window: pair.weekly, tag: "7d")
+                ]
+            }
         case .mostConstrained:
             let tag = (tightest?.kind == .weekly) ? "7d" : "5h"
             units = [makeUnit(window: tightest, tag: tag)]
         case .fiveHourOnly:
-            units = [makeUnit(window: pair.fiveHour, tag: "5h")]
+            if snapshot.hasData, pair.fiveHour == nil, let weekly = pair.weekly {
+                units = [makeUnit(window: weekly, tag: "7d")]
+            } else {
+                units = [makeUnit(window: pair.fiveHour, tag: "5h")]
+            }
         case .weeklyOnly:
             units = [makeUnit(window: pair.weekly, tag: "7d")]
         }
@@ -153,7 +230,8 @@ enum StatusSegmentRenderer {
             units: units,
             style: style,
             size: NSSize(width: width, height: barHeight),
-            isStale: snapshot.isStale
+            isStale: snapshot.isStale,
+            isError: hasCLIError
         )
     }
 
@@ -204,7 +282,16 @@ enum StatusSegmentRenderer {
         isHovered: Bool,
         isSelected: Bool
     ) {
-        if isHovered || isSelected {
+        if layout.isError {
+            let warnRect = rect.insetBy(dx: 0.5, dy: 1.5)
+            let warnPath = NSBezierPath(roundedRect: warnRect, xRadius: 5, yRadius: 5)
+            let fillAlpha: CGFloat = isSelected ? 0.28 : (isHovered ? 0.22 : 0.15)
+            CodexPalette.warningYellowNS.withAlphaComponent(fillAlpha).setFill()
+            warnPath.fill()
+            warnPath.lineWidth = 0.85
+            CodexPalette.warningYellowNS.withAlphaComponent(0.58).setStroke()
+            warnPath.stroke()
+        } else if isHovered || isSelected {
             let highlight = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 1), xRadius: 5, yRadius: 5)
             NSColor.white.withAlphaComponent(isSelected ? 0.22 : 0.12).setFill()
             highlight.fill()
@@ -219,19 +306,27 @@ enum StatusSegmentRenderer {
         x += iconSize + 4.5
 
         let pFont = primaryFont(monospaced: preferences.monospacedDigits)
-        let primaryTextColor: NSColor = layout.isStale
-            ? NSColor.white.withAlphaComponent(0.68)
-            : .white
-        let captionTextColor: NSColor = NSColor.white.withAlphaComponent(0.76)
+        let primaryTextColor: NSColor
+        let captionTextColor: NSColor
+        if layout.isError {
+            primaryTextColor = CodexPalette.warningYellowNS
+            captionTextColor = CodexPalette.warningYellowNS.withAlphaComponent(0.86)
+        } else {
+            primaryTextColor = layout.isStale
+                ? NSColor.white.withAlphaComponent(0.68)
+                : .white
+            captionTextColor = NSColor.white.withAlphaComponent(0.76)
+        }
 
         for (idx, unit) in layout.units.enumerated() {
             let uWidth = unitWidth(unit, style: layout.style)
-            let quotaColor = CodexPalette.quotaNSColor(for: unit.attention)
+            let quotaColor = layout.isError ? CodexPalette.warningYellowNS : CodexPalette.quotaNSColor(for: unit.attention)
+            let trackTint = layout.isError ? CodexPalette.warningYellowNS.withAlphaComponent(0.32) : NSColor.white.withAlphaComponent(0.24)
 
             switch layout.style {
             case .horizontalBar:
                 let bRect = NSRect(x: x, y: midY - barHeightVal / 2, width: barWidth, height: barHeightVal)
-                drawPillBar(in: bRect, percent: unit.quotaPercent, color: quotaColor)
+                drawPillBar(in: bRect, percent: unit.quotaPercent, color: quotaColor, trackColor: trackTint)
                 let tx = x + barWidth + 3.0
                 let tw = uWidth - barWidth - 3.0
                 drawPercentageOverCaption(
@@ -247,8 +342,8 @@ enum StatusSegmentRenderer {
                 let totalBarsH = barHeightVal * 2 + 2.5
                 let topBarRect = NSRect(x: x, y: midY + 1.25, width: barWidth, height: barHeightVal)
                 let botBarRect = NSRect(x: x, y: midY - totalBarsH / 2, width: barWidth, height: barHeightVal)
-                drawPillBar(in: topBarRect, percent: unit.quotaPercent, color: quotaColor)
-                drawPillBar(in: botBarRect, percent: unit.timePercent, color: CodexPalette.timeBlueNS)
+                drawPillBar(in: topBarRect, percent: unit.quotaPercent, color: quotaColor, trackColor: trackTint)
+                drawPillBar(in: botBarRect, percent: unit.timePercent, color: layout.isError ? CodexPalette.warningYellowNS.withAlphaComponent(0.75) : CodexPalette.timeBlueNS, trackColor: trackTint)
 
                 let tx = x + barWidth + 3.0
                 let tw = uWidth - barWidth - 3.0
@@ -273,7 +368,8 @@ enum StatusSegmentRenderer {
                 drawPillBar(
                     in: NSRect(x: x + 1.0, y: 2.0, width: fixedBarW, height: barHeightVal),
                     percent: unit.quotaPercent,
-                    color: quotaColor
+                    color: quotaColor,
+                    trackColor: trackTint
                 )
 
             case .statsMini:
@@ -318,10 +414,15 @@ enum StatusSegmentRenderer {
         )
     }
 
-    private static func drawPillBar(in rect: NSRect, percent: Double?, color: NSColor) {
+    private static func drawPillBar(
+        in rect: NSRect,
+        percent: Double?,
+        color: NSColor,
+        trackColor: NSColor = NSColor.white.withAlphaComponent(0.24)
+    ) {
         let r = rect.height / 2
         let track = NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
-        NSColor.white.withAlphaComponent(0.24).setFill()
+        trackColor.setFill()
         track.fill()
 
         guard let percent else { return }

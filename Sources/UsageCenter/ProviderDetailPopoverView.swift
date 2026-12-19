@@ -22,9 +22,11 @@ struct ProviderDetailPopoverView: View {
             headerSection
 
             if snapshot.isStale {
-                Label("缓存数据", systemImage: "clock.badge.exclamationmark")
+                let staleTitle = snapshot.errorMessage.map { "缓存数据 · \($0)" } ?? "缓存数据"
+                Label(staleTitle, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(CodexPalette.warningYellow)
+                    .lineLimit(2)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -292,6 +294,8 @@ struct ProviderDetailPopoverView: View {
                 if provider == .antigravity, snapshot.windows.count > 1 {
                     let isThirdParty = isThirdPartyWindow(activeWin)
                     let currentKind: WindowKind = (activeWin?.kind == .fiveHour) ? .fiveHour : .weekly
+                    let hasFiveInGroup = findAntigravityWindow(thirdParty: isThirdParty, kind: .fiveHour) != nil
+                    let hasWeekInGroup = findAntigravityWindow(thirdParty: isThirdParty, kind: .weekly) != nil
 
                     HStack(spacing: 5) {
                         segmentedCapsule(
@@ -303,12 +307,14 @@ struct ProviderDetailPopoverView: View {
                             }
                         }
 
-                        segmentedCapsule(
-                            items: [("5h", WindowKind.fiveHour), ("7d", WindowKind.weekly)],
-                            selected: currentKind
-                        ) { pickKind in
-                            if let target = findAntigravityWindow(thirdParty: isThirdParty, kind: pickKind) {
-                                store.popoverHistoryWindowIDs[.antigravity] = target.id
+                        if hasFiveInGroup && hasWeekInGroup {
+                            segmentedCapsule(
+                                items: [("5h", WindowKind.fiveHour), ("7d", WindowKind.weekly)],
+                                selected: currentKind
+                            ) { pickKind in
+                                if let target = findAntigravityWindow(thirdParty: isThirdParty, kind: pickKind) {
+                                    store.popoverHistoryWindowIDs[.antigravity] = target.id
+                                }
                             }
                         }
                     }
