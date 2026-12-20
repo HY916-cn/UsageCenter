@@ -3,9 +3,12 @@ import Charts
 import SwiftUI
 import UsageCenterCore
 
-/// Detailed CodexMeter-aligned Liquid Glass Usage History Window.
+/// Detailed Liquid Glass Usage History Window with unified range controls and rich zoom/pan navigation.
 struct UsageHistoryWindowView: View {
     @ObservedObject var store: UsageCenterStore
+
+    private static let quickRangeModes: [HistoryQueryMode] = [.currentCycle, .days7, .days30, .browse]
+    private static let zoomPresets: [Double] = [1.0, 2.0, 4.0, 8.0, 12.0]
 
     private var activeProvider: ProviderID {
         store.historyProvider
@@ -44,7 +47,7 @@ struct UsageHistoryWindowView: View {
                     topBar
                 }
         }
-        .frame(minWidth: 780, idealWidth: 940, minHeight: 660, idealHeight: 860)
+        .frame(minWidth: 820, idealWidth: 980, minHeight: 700, idealHeight: 880)
         .applyDarkLiquidGlassTheme()
     }
 
@@ -125,10 +128,10 @@ struct UsageHistoryWindowView: View {
         }
     }
 
-    // MARK: - 1. Detailed Quota & Cycle History Card
+    // MARK: - 1. Detailed Quota & Balance History Card (Default Large View)
 
     private var quotaCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(activeProvider == .deepseek ? "API 余额历史" : "配额历史")
@@ -192,15 +195,52 @@ struct UsageHistoryWindowView: View {
                 }
             }
 
-            // 5 Range Modes (Current Cycle / 7d / 14d / 30d / Browse Calendar)
-            capsuleOptionBar(
-                options: HistoryQueryMode.allCases,
-                selected: store.historyMode,
-                title: \.localizedName
-            ) { mode in
-                store.historyMode = mode
-                store.hoveredQuotaPointID = nil
-                store.resetQuotaZoom()
+            // Unified single-row Time Range + Zoom/Pan + Export PNG bar
+            HStack(spacing: 10) {
+                capsuleOptionBar(
+                    options: Self.quickRangeModes,
+                    selected: store.historyMode == .days14 ? .days30 : store.historyMode,
+                    title: shortRangeTitle
+                ) { mode in
+                    store.historyMode = mode
+                    store.hoveredQuotaPointID = nil
+                    store.resetQuotaZoom()
+                }
+
+                Spacer(minLength: 8)
+
+                if let series = chartSeries, !series.points.isEmpty {
+                    let zoomFactor = quotaZoomFactor(for: series)
+                    let isZoomed = (store.quotaZoomDomain != nil)
+
+                    zoomControlCapsule(
+                        zoomFactor: zoomFactor,
+                        isZoomed: isZoomed,
+                        onPanLeft: { store.panQuotaChart(fullDomain: series.domain, direction: -1) },
+                        onZoomOut: { store.zoomQuotaChart(fullDomain: series.domain, factor: 1.6) },
+                        onSelectPreset: { level in store.setQuotaZoomLevel(fullDomain: series.domain, level: level) },
+                        onZoomIn: { store.zoomQuotaChart(fullDomain: series.domain, factor: 0.625) },
+                        onPanRight: { store.panQuotaChart(fullDomain: series.domain, direction: 1) }
+                    )
+
+                    Button {
+                        exportQuotaChartPNG(series: series)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("导出 PNG")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("导出当前图表为 2x 高清 PNG")
+                }
             }
 
             if store.historyMode == .browse {
@@ -208,19 +248,34 @@ struct UsageHistoryWindowView: View {
             }
 
             if let series = chartSeries, !series.points.isEmpty {
+                let visibleDomain = quotaVisibleDomain(for: series)
+                let isZoomed = (store.quotaZoomDomain != nil)
+
                 quotaHeadlineRow(series: series)
 
-                quotaChartToolbar(series: series)
+                interactiveQuotaChart(series: series, visibleDomain: visibleDomain)
+                    .frame(height: 420)
 
-                interactiveQuotaChart(series: series)
-                    .frame(height: store.quotaChartExpanded ? 440 : 270)
+                if isZoomed {
+                    zoomScrubberBar(
+                        fullDomain: series.domain,
+                        visibleDomain: visibleDomain,
+                        zoomFactor: quotaZoomFactor(for: series),
+                        onScrub: { center in
+                            store.scrubQuotaZoom(normalizedCenter: center, fullDomain: series.domain)
+                        },
+                        onReset: {
+                            store.resetQuotaZoom()
+                        }
+                    )
+                }
 
-                HStack(spacing: 18) {
+                HStack(spacing: 20) {
                     ChartLegendItem(
                         kind: .actualCurve,
                         title: series.isBalanceSeries ? "余额曲线" : "实际配额"
                     )
-                    if store.quotaShowIdealLine && !series.idealSegments.isEmpty {
+                    if !series.idealSegments.isEmpty {
                         ChartLegendItem(
                             kind: .idealPace,
                             title: "理想匀速线"
@@ -232,24 +287,6 @@ struct UsageHistoryWindowView: View {
                             title: "未记录区间"
                         )
                     }
-                    if store.quotaShowThresholdLine && !series.isBalanceSeries {
-                        HStack(spacing: 5) {
-                            Rectangle()
-                                .fill(CodexPalette.warningYellow.opacity(0.85))
-                                .frame(width: 14, height: 1.5)
-                            Text("警戒线 \(store.preferences.lowQuotaThreshold)%")
-                                .foregroundStyle(.white.opacity(0.76))
-                        }
-                    }
-                    if store.quotaShowAverageLine {
-                        HStack(spacing: 5) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.75))
-                                .frame(width: 14, height: 1.5)
-                            Text("区间均值")
-                                .foregroundStyle(.white.opacity(0.76))
-                        }
-                    }
                     Spacer()
                     if let proj = series.projectedExhaustionDate {
                         Text("按当前速率预计 \(TimeFormatting.fullDateTime(proj)) 耗尽")
@@ -257,9 +294,9 @@ struct UsageHistoryWindowView: View {
                     } else if let remProj = series.projectedRemainingAtReset {
                         Text("按当前速率预计重置时剩余 \(remProj)%")
                             .foregroundStyle(.white.opacity(0.72))
-                    } else if store.quotaZoomDomain != nil {
-                        Text("提示：拖拽可继续框选放大 · 双击图表还原")
-                            .foregroundStyle(.white.opacity(0.55))
+                    } else {
+                        Text("拖选区域或双指捏合可放大 · 双击还原")
+                            .foregroundStyle(.white.opacity(0.52))
                     }
                 }
                 .font(.caption)
@@ -272,6 +309,16 @@ struct UsageHistoryWindowView: View {
         }
         .padding(22)
         .liquidGlassSurface(cornerRadius: 22)
+    }
+
+    private func shortRangeTitle(_ mode: HistoryQueryMode) -> String {
+        switch mode {
+        case .currentCycle: return "当前周期"
+        case .days7: return "7天"
+        case .days14: return "14天"
+        case .days30: return "30天"
+        case .browse: return "日历"
+        }
     }
 
     private var calendarBrowserControls: some View {
@@ -395,37 +442,6 @@ struct UsageHistoryWindowView: View {
         return hi > lo ? (lo...hi) : series.domain
     }
 
-    private func quotaYDomain(for series: QuotaChartSeries, visibleDomain: ClosedRange<Date>) -> ClosedRange<Double> {
-        let visiblePts = series.points.filter { $0.date >= visibleDomain.lowerBound && $0.date <= visibleDomain.upperBound }
-        let targetPts = visiblePts.isEmpty ? series.points : visiblePts
-        if store.quotaAutoFitYAxis,
-           let minVal = targetPts.map(\.value).min(),
-           let maxVal = targetPts.map(\.value).max() {
-            let spread = max(series.isBalanceSeries ? 1.0 : 4.0, maxVal - minVal)
-            let pad = spread * 0.16
-            if series.isBalanceSeries {
-                let lo = max(0, minVal - pad)
-                let hi = max(lo + 1.0, maxVal + pad)
-                return lo...hi
-            } else {
-                let lo = max(0, floor(minVal - pad))
-                let hi = min(100, ceil(maxVal + pad))
-                return (hi > lo) ? (lo...hi) : (0...100)
-            }
-        }
-        if series.isBalanceSeries {
-            return 0...(max(10, (series.points.map(\.value).max() ?? 50) * 1.15))
-        }
-        return 0...100
-    }
-
-    private func quotaVisibleAverage(for series: QuotaChartSeries, visibleDomain: ClosedRange<Date>) -> Double? {
-        let visiblePts = series.points.filter { $0.date >= visibleDomain.lowerBound && $0.date <= visibleDomain.upperBound }
-        let targetPts = visiblePts.isEmpty ? series.points : visiblePts
-        guard !targetPts.isEmpty else { return nil }
-        return targetPts.map(\.value).reduce(0, +) / Double(targetPts.count)
-    }
-
     private func quotaZoomFactor(for series: QuotaChartSeries) -> Double {
         let visible = quotaVisibleDomain(for: series)
         let fullSpan = max(1, series.domain.upperBound.timeIntervalSince(series.domain.lowerBound))
@@ -433,129 +449,20 @@ struct UsageHistoryWindowView: View {
         return max(1.0, fullSpan / curSpan)
     }
 
-    private func quotaChartToolbar(series: QuotaChartSeries) -> some View {
-        let zoomFactor = quotaZoomFactor(for: series)
-        let isZoomed = (store.quotaZoomDomain != nil)
-
-        return HStack(spacing: 8) {
-            // Zoom & Pan controls
-            HStack(spacing: 2) {
-                toolbarIconButton(systemName: "chevron.left", help: "向左平移", disabled: !isZoomed) {
-                    store.panQuotaChart(fullDomain: series.domain, direction: -1)
-                }
-                toolbarIconButton(systemName: "minus.magnifyingglass", help: "缩小时间范围", disabled: !isZoomed) {
-                    store.zoomQuotaChart(fullDomain: series.domain, factor: 1.6)
-                }
-                Button {
-                    store.resetQuotaZoom()
-                } label: {
-                    Text(isZoomed ? String(format: "%.1fx", zoomFactor) : "1.0x")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(isZoomed ? CodexPalette.chartAccentBright : .white.opacity(0.75))
-                        .frame(minWidth: 34, minHeight: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("点击重置为原始缩放")
-                toolbarIconButton(systemName: "plus.magnifyingglass", help: "放大时间范围", disabled: zoomFactor >= 11.8) {
-                    store.zoomQuotaChart(fullDomain: series.domain, factor: 0.625)
-                }
-                toolbarIconButton(systemName: "chevron.right", help: "向右平移", disabled: !isZoomed) {
-                    store.panQuotaChart(fullDomain: series.domain, direction: 1)
-                }
-            }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(Color.white.opacity(0.08), in: Capsule())
-
-            // Curve style toggle (Smooth vs Step)
-            capsulePair(
-                items: QuotaChartCurveStyle.allCases.map { ($0.localizedName, $0) },
-                selected: store.quotaChartCurveStyle
-            ) { style in
-                store.quotaChartCurveStyle = style
-            }
-
-            // Layer & Y-Axis toggles
-            toolbarToggleChip("自适应 Y 轴", isOn: store.quotaAutoFitYAxis) {
-                store.quotaAutoFitYAxis.toggle()
-            }
-            toolbarToggleChip("采样点", isOn: store.quotaShowSampleDots) {
-                store.quotaShowSampleDots.toggle()
-            }
-            if !series.idealSegments.isEmpty {
-                toolbarToggleChip("理想线", isOn: store.quotaShowIdealLine) {
-                    store.quotaShowIdealLine.toggle()
-                }
-            }
-            if !series.isBalanceSeries {
-                toolbarToggleChip("警戒线", isOn: store.quotaShowThresholdLine) {
-                    store.quotaShowThresholdLine.toggle()
-                }
-            }
-            toolbarToggleChip("均值线", isOn: store.quotaShowAverageLine) {
-                store.quotaShowAverageLine.toggle()
-            }
-
-            Spacer(minLength: 4)
-
-            // Expand height & Export PNG
-            toolbarToggleChip(
-                store.quotaChartExpanded ? "收起" : "大图",
-                icon: store.quotaChartExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                isOn: store.quotaChartExpanded
-            ) {
-                store.quotaChartExpanded.toggle()
-            }
-
-            Button {
-                exportQuotaChartPNG(series: series)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("PNG")
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(.white.opacity(0.86))
-                .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(Color.white.opacity(0.10), in: Capsule())
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .help("导出当前图表为高清 PNG")
-        }
-    }
-
     private func exportQuotaChartPNG(series: QuotaChartSeries) {
         let visible = quotaVisibleDomain(for: series)
-        let yDom = quotaYDomain(for: series, visibleDomain: visible)
-        let avgVal = store.quotaShowAverageLine ? quotaVisibleAverage(for: series, visibleDomain: visible) : nil
-        let threshold: Double? = (!series.isBalanceSeries && store.quotaShowThresholdLine)
-            ? Double(store.preferences.lowQuotaThreshold) : nil
-
         let exportCard = VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(activeProvider.displayName) · \(series.isBalanceSeries ? "余额历史" : "配额历史")")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
-                Text(TimeFormatting.fullDateTime(Date()))
+                Text(shortRangeIntervalString(visible))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.68))
             }
-            StaticQuotaPlotView(
-                series: series,
-                visibleDomain: visible,
-                yDomain: yDom,
-                curveStyle: store.quotaChartCurveStyle,
-                showSampleDots: store.quotaShowSampleDots,
-                showIdealLine: store.quotaShowIdealLine,
-                thresholdPercent: threshold,
-                averageValue: avgVal
-            )
-            .frame(width: 820, height: 320)
+            StaticQuotaPlotView(series: series, visibleDomain: visible)
+                .frame(width: 880, height: 380)
         }
         .padding(24)
         .background(Color(red: 0.08, green: 0.11, blue: 0.14))
@@ -577,168 +484,176 @@ struct UsageHistoryWindowView: View {
         }
     }
 
-    private func interactiveQuotaChart(series: QuotaChartSeries) -> some View {
+    private func interactiveQuotaChart(
+        series: QuotaChartSeries,
+        visibleDomain: ClosedRange<Date>
+    ) -> some View {
         let hoveredPoint = series.points.first { $0.id == store.hoveredQuotaPointID }
-        let visibleDomain = quotaVisibleDomain(for: series)
-        let yDomain = quotaYDomain(for: series, visibleDomain: visibleDomain)
-        let avgVal = store.quotaShowAverageLine ? quotaVisibleAverage(for: series, visibleDomain: visibleDomain) : nil
-        let threshold: Double? = (!series.isBalanceSeries && store.quotaShowThresholdLine)
-            ? Double(store.preferences.lowQuotaThreshold) : nil
 
-        return StaticQuotaPlotView(
-            series: series,
-            visibleDomain: visibleDomain,
-            yDomain: yDomain,
-            curveStyle: store.quotaChartCurveStyle,
-            showSampleDots: store.quotaShowSampleDots,
-            showIdealLine: store.quotaShowIdealLine,
-            thresholdPercent: threshold,
-            averageValue: avgVal
-        )
-        .equatable()
-        .chartOverlay { proxy in
-            GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    Rectangle()
-                        .fill(.clear)
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                guard !store.isHistoryScrolling,
-                                      store.quotaDragRange == nil,
-                                      let plotAnchor = proxy.plotFrame else { return }
-                                let plotRect = geo[plotAnchor]
-                                guard plotRect.contains(location) else {
+        return StaticQuotaPlotView(series: series, visibleDomain: visibleDomain)
+            .equatable()
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    ZStack(alignment: .topLeading) {
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    guard !store.isHistoryScrolling,
+                                          store.quotaDragRange == nil,
+                                          let plotAnchor = proxy.plotFrame else { return }
+                                    let plotRect = geo[plotAnchor]
+                                    guard plotRect.contains(location) else {
+                                        if store.hoveredQuotaPointID != nil {
+                                            store.hoveredQuotaPointID = nil
+                                        }
+                                        return
+                                    }
+                                    let relX = location.x - plotRect.minX
+                                    if let hoveredDate: Date = proxy.value(atX: relX) {
+                                        let visiblePts = series.points.filter {
+                                            $0.date >= visibleDomain.lowerBound && $0.date <= visibleDomain.upperBound
+                                        }
+                                        let searchPool = visiblePts.isEmpty ? series.points : visiblePts
+                                        let nearestID = searchPool.min {
+                                            abs($0.date.timeIntervalSince(hoveredDate)) < abs($1.date.timeIntervalSince(hoveredDate))
+                                        }?.id
+                                        if store.hoveredQuotaPointID != nearestID {
+                                            store.hoveredQuotaPointID = nearestID
+                                        }
+                                    }
+                                case .ended:
                                     if store.hoveredQuotaPointID != nil {
                                         store.hoveredQuotaPointID = nil
                                     }
-                                    return
-                                }
-                                let relX = location.x - plotRect.minX
-                                if let hoveredDate: Date = proxy.value(atX: relX) {
-                                    let visiblePts = series.points.filter {
-                                        $0.date >= visibleDomain.lowerBound && $0.date <= visibleDomain.upperBound
-                                    }
-                                    let searchPool = visiblePts.isEmpty ? series.points : visiblePts
-                                    let nearestID = searchPool.min {
-                                        abs($0.date.timeIntervalSince(hoveredDate)) < abs($1.date.timeIntervalSince(hoveredDate))
-                                    }?.id
-                                    if store.hoveredQuotaPointID != nearestID {
-                                        store.hoveredQuotaPointID = nearestID
-                                    }
-                                }
-                            case .ended:
-                                if store.hoveredQuotaPointID != nil {
-                                    store.hoveredQuotaPointID = nil
                                 }
                             }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 8)
-                                .onChanged { value in
-                                    guard let plotAnchor = proxy.plotFrame else { return }
-                                    let plotRect = geo[plotAnchor]
-                                    let startRelX = min(max(0, value.startLocation.x - plotRect.minX), plotRect.width)
-                                    let curRelX = min(max(0, value.location.x - plotRect.minX), plotRect.width)
-                                    if let d1: Date = proxy.value(atX: startRelX),
-                                       let d2: Date = proxy.value(atX: curRelX) {
-                                        let lo = min(d1, d2)
-                                        let hi = max(d1, d2)
-                                        if hi > lo {
-                                            store.hoveredQuotaPointID = nil
-                                            store.quotaDragRange = lo...hi
+                            .gesture(
+                                DragGesture(minimumDistance: 8)
+                                    .onChanged { value in
+                                        guard let plotAnchor = proxy.plotFrame else { return }
+                                        let plotRect = geo[plotAnchor]
+                                        let startRelX = min(max(0, value.startLocation.x - plotRect.minX), plotRect.width)
+                                        let curRelX = min(max(0, value.location.x - plotRect.minX), plotRect.width)
+                                        if let d1: Date = proxy.value(atX: startRelX),
+                                           let d2: Date = proxy.value(atX: curRelX) {
+                                            let lo = min(d1, d2)
+                                            let hi = max(d1, d2)
+                                            if hi > lo {
+                                                store.hoveredQuotaPointID = nil
+                                                store.quotaDragRange = lo...hi
+                                            }
                                         }
                                     }
-                                }
-                                .onEnded { _ in
-                                    if let range = store.quotaDragRange {
-                                        store.applyQuotaBrushZoom(range, fullDomain: series.domain)
+                                    .onEnded { _ in
+                                        if let range = store.quotaDragRange {
+                                            store.applyQuotaBrushZoom(range, fullDomain: series.domain)
+                                        }
+                                        store.quotaDragRange = nil
                                     }
-                                    store.quotaDragRange = nil
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            store.resetQuotaZoom()
-                        }
-
-                    // Active brush-to-zoom selection band + delta summary
-                    if let dragRange = store.quotaDragRange,
-                       let plotAnchor = proxy.plotFrame,
-                       let rawX1 = proxy.position(forX: dragRange.lowerBound),
-                       let rawX2 = proxy.position(forX: dragRange.upperBound) {
-                        let plotRect = geo[plotAnchor]
-                        let x1 = plotRect.minX + min(rawX1, rawX2)
-                        let x2 = plotRect.minX + max(rawX1, rawX2)
-                        let selW = max(2, x2 - x1)
-
-                        Rectangle()
-                            .fill(CodexPalette.chartAccent.opacity(0.22))
-                            .overlay(
-                                Rectangle()
-                                    .strokeBorder(CodexPalette.chartAccentBright.opacity(0.75), lineWidth: 1)
                             )
-                            .frame(width: selW, height: plotRect.height)
-                            .position(x: x1 + selW / 2, y: plotRect.midY)
-                            .allowsHitTesting(false)
-
-                        let ptsInSel = series.points.filter {
-                            $0.date >= dragRange.lowerBound && $0.date <= dragRange.upperBound
-                        }
-                        let deltaText: String = {
-                            if let first = ptsInSel.first, let last = ptsInSel.last, ptsInSel.count >= 2 {
-                                let diff = last.value - first.value
-                                let sign = diff > 0 ? "+" : ""
-                                return series.isBalanceSeries
-                                    ? String(format: "Δ %@¥%.2f", sign, diff)
-                                    : String(format: "Δ %@%d%%", sign, Int(diff.rounded()))
-                            }
-                            return "松开以放大"
-                        }()
-
-                        Text(deltaText)
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.68), in: Capsule())
-                            .position(
-                                x: min(max(plotRect.minX + 46, x1 + selW / 2), plotRect.maxX - 46),
-                                y: plotRect.minY + 16
+                            .simultaneousGesture(
+                                MagnifyGesture()
+                                    .onChanged { value in
+                                        if store.quotaPinchBaseDomain == nil {
+                                            store.quotaPinchBaseDomain = visibleDomain
+                                        }
+                                        let base = store.quotaPinchBaseDomain ?? visibleDomain
+                                        let mag = max(0.25, min(6.0, Double(value.magnification)))
+                                        store.quotaZoomDomain = UsageCenterStore.computeZoomedDomain(
+                                            current: base,
+                                            full: series.domain,
+                                            factor: 1.0 / mag
+                                        )
+                                    }
+                                    .onEnded { _ in
+                                        store.quotaPinchBaseDomain = nil
+                                    }
                             )
-                            .allowsHitTesting(false)
-                    }
-
-                    if let hoveredPoint,
-                       store.quotaDragRange == nil,
-                       let plotAnchor = proxy.plotFrame,
-                       let px = proxy.position(forX: hoveredPoint.date),
-                       let py = proxy.position(forY: hoveredPoint.value) {
-                        let plotRect = geo[plotAnchor]
-                        let xPos = plotRect.minX + px
-                        let yPos = plotRect.minY + py
-
-                        if xPos >= plotRect.minX && xPos <= plotRect.maxX {
-                            Path { path in
-                                path.move(to: CGPoint(x: xPos, y: plotRect.minY))
-                                path.addLine(to: CGPoint(x: xPos, y: plotRect.maxY))
+                            .onTapGesture(count: 2) {
+                                store.resetQuotaZoom()
                             }
-                            .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .allowsHitTesting(false)
 
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 8.5, height: 8.5)
-                                .position(x: xPos, y: min(max(plotRect.minY, yPos), plotRect.maxY))
+                        // Brush-to-zoom selection highlight with exact range & delta
+                        if let dragRange = store.quotaDragRange,
+                           let plotAnchor = proxy.plotFrame,
+                           let rawX1 = proxy.position(forX: dragRange.lowerBound),
+                           let rawX2 = proxy.position(forX: dragRange.upperBound) {
+                            let plotRect = geo[plotAnchor]
+                            let x1 = plotRect.minX + min(rawX1, rawX2)
+                            let x2 = plotRect.minX + max(rawX1, rawX2)
+                            let selW = max(2, x2 - x1)
+
+                            Rectangle()
+                                .fill(CodexPalette.chartAccent.opacity(0.22))
+                                .overlay(
+                                    Rectangle()
+                                        .strokeBorder(CodexPalette.chartAccentBright.opacity(0.78), lineWidth: 1)
+                                )
+                                .frame(width: selW, height: plotRect.height)
+                                .position(x: x1 + selW / 2, y: plotRect.midY)
                                 .allowsHitTesting(false)
+
+                            let ptsInSel = series.points.filter {
+                                $0.date >= dragRange.lowerBound && $0.date <= dragRange.upperBound
+                            }
+                            let timeLabel = shortRangeIntervalString(dragRange)
+                            let deltaSuffix: String = {
+                                if let first = ptsInSel.first, let last = ptsInSel.last, ptsInSel.count >= 2 {
+                                    let diff = last.value - first.value
+                                    let sign = diff > 0 ? "+" : ""
+                                    return series.isBalanceSeries
+                                        ? String(format: " · Δ %@¥%.2f", sign, diff)
+                                        : String(format: " · Δ %@%d%%", sign, Int(diff.rounded()))
+                                }
+                                return ""
+                            }()
+
+                            Text("\(timeLabel)\(deltaSuffix)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.74), in: Capsule())
+                                .position(
+                                    x: min(max(plotRect.minX + 95, x1 + selW / 2), plotRect.maxX - 95),
+                                    y: plotRect.minY + 18
+                                )
+                                .allowsHitTesting(false)
+                        }
+
+                        if let hoveredPoint,
+                           store.quotaDragRange == nil,
+                           let plotAnchor = proxy.plotFrame,
+                           let px = proxy.position(forX: hoveredPoint.date),
+                           let py = proxy.position(forY: hoveredPoint.value) {
+                            let plotRect = geo[plotAnchor]
+                            let xPos = plotRect.minX + px
+                            let yPos = plotRect.minY + py
+
+                            if xPos >= plotRect.minX && xPos <= plotRect.maxX {
+                                Path { path in
+                                    path.move(to: CGPoint(x: xPos, y: plotRect.minY))
+                                    path.addLine(to: CGPoint(x: xPos, y: plotRect.maxY))
+                                }
+                                .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                .allowsHitTesting(false)
+
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 8.5, height: 8.5)
+                                    .position(x: xPos, y: min(max(plotRect.minY, yPos), plotRect.maxY))
+                                    .allowsHitTesting(false)
+                            }
                         }
                     }
                 }
             }
-        }
     }
 
-    // MARK: - 2. Detailed Token Activity Card (7d / 30d / 90d / 1y Weekly / All Monthly)
+    // MARK: - 2. Detailed Token Activity Card (Default Large View + Unified Zoom)
 
     private func tokenCard(_ activity: TokenActivitySnapshot) -> some View {
         let bars = HistoryAnalytics.aggregateTokens(
@@ -749,8 +664,20 @@ struct UsageHistoryWindowView: View {
         let peakBar = bars.max { $0.tokens < $1.tokens }
         let latestBar = bars.last
         let hoveredBar = bars.first { $0.bucketDate == store.hoveredTokenDate }
+        let calUnit = HistoryAnalytics.tokenCalendarComponent(for: store.tokenRange)
+        let fullDomain = HistoryAnalytics.tokenDomain(for: store.tokenRange, bars: bars)
+        let visibleDomain: ClosedRange<Date> = {
+            guard let z = store.tokenZoomDomain else { return fullDomain }
+            let lo = max(fullDomain.lowerBound, z.lowerBound)
+            let hi = min(fullDomain.upperBound, z.upperBound)
+            return hi > lo ? (lo...hi) : fullDomain
+        }()
+        let fullSpan = max(1, fullDomain.upperBound.timeIntervalSince(fullDomain.lowerBound))
+        let curSpan = max(1, visibleDomain.upperBound.timeIntervalSince(visibleDomain.lowerBound))
+        let tokenZoomFactor = max(1.0, fullSpan / curSpan)
+        let isTokenZoomed = (store.tokenZoomDomain != nil)
 
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Token 活动 (ChatGPT / Codex)")
@@ -770,14 +697,31 @@ struct UsageHistoryWindowView: View {
                 }
             }
 
-            capsuleOptionBar(
-                options: TokenHistoryRange.allCases,
-                selected: store.tokenRange,
-                title: \.localizedName
-            ) { r in
-                store.tokenRange = r
-                store.hoveredTokenDate = nil
-                store.resetTokenZoom()
+            // Unified single-row Range + Zoom/Pan bar
+            HStack(spacing: 10) {
+                capsuleOptionBar(
+                    options: TokenHistoryRange.allCases,
+                    selected: store.tokenRange,
+                    title: \.localizedName
+                ) { r in
+                    store.tokenRange = r
+                    store.hoveredTokenDate = nil
+                    store.resetTokenZoom()
+                }
+
+                Spacer(minLength: 8)
+
+                if !bars.isEmpty {
+                    zoomControlCapsule(
+                        zoomFactor: tokenZoomFactor,
+                        isZoomed: isTokenZoomed,
+                        onPanLeft: { store.panTokenChart(fullDomain: fullDomain, direction: -1) },
+                        onZoomOut: { store.zoomTokenChart(fullDomain: fullDomain, factor: 1.6) },
+                        onSelectPreset: { level in store.setTokenZoomLevel(fullDomain: fullDomain, level: level) },
+                        onZoomIn: { store.zoomTokenChart(fullDomain: fullDomain, factor: 0.625) },
+                        onPanRight: { store.panTokenChart(fullDomain: fullDomain, direction: 1) }
+                    )
+                }
             }
 
             HStack(alignment: .lastTextBaseline, spacing: 26) {
@@ -823,31 +767,11 @@ struct UsageHistoryWindowView: View {
             }
 
             if !bars.isEmpty {
-                let calUnit = HistoryAnalytics.tokenCalendarComponent(for: store.tokenRange)
-                let fullDomain = HistoryAnalytics.tokenDomain(for: store.tokenRange, bars: bars)
-                let visibleDomain: ClosedRange<Date> = {
-                    guard let z = store.tokenZoomDomain else { return fullDomain }
-                    let lo = max(fullDomain.lowerBound, z.lowerBound)
-                    let hi = min(fullDomain.upperBound, z.upperBound)
-                    return hi > lo ? (lo...hi) : fullDomain
-                }()
-                let fullSpan = max(1, fullDomain.upperBound.timeIntervalSince(fullDomain.lowerBound))
-                let curSpan = max(1, visibleDomain.upperBound.timeIntervalSince(visibleDomain.lowerBound))
-                let tokenZoomFactor = max(1.0, fullSpan / curSpan)
-                let isTokenZoomed = (store.tokenZoomDomain != nil)
-
                 let visibleBars = bars.filter {
                     let m = bucketMidpoint(for: $0.bucketDate, unit: calUnit)
                     return m >= visibleDomain.lowerBound && m <= visibleDomain.upperBound
                 }
-                let avgPool = visibleBars.isEmpty ? bars : visibleBars
-                let avgTokens: Double? = store.tokenShowAverageLine && !avgPool.isEmpty
-                    ? Double(avgPool.reduce(0) { $0 + $1.tokens }) / Double(avgPool.count)
-                    : nil
-                let trendPoints: [TokenTrendPoint] = store.tokenShowTrendLine
-                    ? computeMovingAverageTrend(bars: bars, unit: calUnit, windowSize: 7)
-                    : []
-
+                let hoverPool = visibleBars.isEmpty ? bars : visibleBars
                 let barRatio: CGFloat = switch store.tokenRange {
                 case .days7: 0.46
                 case .days30: 0.72
@@ -856,67 +780,11 @@ struct UsageHistoryWindowView: View {
                 case .all: 0.54
                 }
 
-                HStack(spacing: 8) {
-                    HStack(spacing: 2) {
-                        toolbarIconButton(systemName: "chevron.left", help: "向左平移", disabled: !isTokenZoomed) {
-                            store.panTokenChart(fullDomain: fullDomain, direction: -1)
-                        }
-                        toolbarIconButton(systemName: "minus.magnifyingglass", help: "缩小时间范围", disabled: !isTokenZoomed) {
-                            store.zoomTokenChart(fullDomain: fullDomain, factor: 1.6)
-                        }
-                        Button {
-                            store.resetTokenZoom()
-                        } label: {
-                            Text(isTokenZoomed ? String(format: "%.1fx", tokenZoomFactor) : "1.0x")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(isTokenZoomed ? CodexPalette.chartAccentBright : .white.opacity(0.75))
-                                .frame(minWidth: 34, minHeight: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("点击重置缩放")
-                        toolbarIconButton(systemName: "plus.magnifyingglass", help: "放大时间范围", disabled: tokenZoomFactor >= 11.8) {
-                            store.zoomTokenChart(fullDomain: fullDomain, factor: 0.625)
-                        }
-                        toolbarIconButton(systemName: "chevron.right", help: "向右平移", disabled: !isTokenZoomed) {
-                            store.panTokenChart(fullDomain: fullDomain, direction: 1)
-                        }
-                    }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.08), in: Capsule())
-
-                    toolbarToggleChip("均值线", isOn: store.tokenShowAverageLine) {
-                        store.tokenShowAverageLine.toggle()
-                    }
-                    toolbarToggleChip("趋势线", isOn: store.tokenShowTrendLine) {
-                        store.tokenShowTrendLine.toggle()
-                    }
-
-                    if let avgTokens {
-                        Text("均值 \(CompactTokenFormatter.format(Int64(avgTokens.rounded())))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
-
-                    Spacer(minLength: 4)
-
-                    toolbarToggleChip(
-                        store.tokenChartExpanded ? "收起" : "大图",
-                        icon: store.tokenChartExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                        isOn: store.tokenChartExpanded
-                    ) {
-                        store.tokenChartExpanded.toggle()
-                    }
-                }
-
                 StaticTokenBarsPlotView(
                     bars: bars,
                     calUnit: calUnit,
                     domain: visibleDomain,
-                    barRatio: barRatio,
-                    averageTokens: avgTokens,
-                    trendPoints: trendPoints
+                    barRatio: barRatio
                 )
                 .equatable()
                 .chartOverlay { proxy in
@@ -929,6 +797,7 @@ struct UsageHistoryWindowView: View {
                                     switch phase {
                                     case .active(let loc):
                                         guard !store.isHistoryScrolling,
+                                              store.tokenDragRange == nil,
                                               let plotAnchor = proxy.plotFrame else { return }
                                         let plotRect = geo[plotAnchor]
                                         guard plotRect.contains(loc) else {
@@ -938,7 +807,7 @@ struct UsageHistoryWindowView: View {
                                             return
                                         }
                                         if let d: Date = proxy.value(atX: loc.x - plotRect.minX) {
-                                            let nearestDate = avgPool.min {
+                                            let nearestDate = hoverPool.min {
                                                 let m1 = bucketMidpoint(for: $0.bucketDate, unit: calUnit)
                                                 let m2 = bucketMidpoint(for: $1.bucketDate, unit: calUnit)
                                                 return abs(m1.timeIntervalSince(d)) < abs(m2.timeIntervalSince(d))
@@ -953,11 +822,91 @@ struct UsageHistoryWindowView: View {
                                         }
                                     }
                                 }
+                                .gesture(
+                                    DragGesture(minimumDistance: 8)
+                                        .onChanged { value in
+                                            guard let plotAnchor = proxy.plotFrame else { return }
+                                            let plotRect = geo[plotAnchor]
+                                            let startRelX = min(max(0, value.startLocation.x - plotRect.minX), plotRect.width)
+                                            let curRelX = min(max(0, value.location.x - plotRect.minX), plotRect.width)
+                                            if let d1: Date = proxy.value(atX: startRelX),
+                                               let d2: Date = proxy.value(atX: curRelX) {
+                                                let lo = min(d1, d2)
+                                                let hi = max(d1, d2)
+                                                if hi > lo {
+                                                    store.hoveredTokenDate = nil
+                                                    store.tokenDragRange = lo...hi
+                                                }
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            if let range = store.tokenDragRange {
+                                                store.applyTokenBrushZoom(range, fullDomain: fullDomain)
+                                            }
+                                            store.tokenDragRange = nil
+                                        }
+                                )
+                                .simultaneousGesture(
+                                    MagnifyGesture()
+                                        .onChanged { value in
+                                            if store.tokenPinchBaseDomain == nil {
+                                                store.tokenPinchBaseDomain = visibleDomain
+                                            }
+                                            let base = store.tokenPinchBaseDomain ?? visibleDomain
+                                            let mag = max(0.25, min(6.0, Double(value.magnification)))
+                                            store.tokenZoomDomain = UsageCenterStore.computeZoomedDomain(
+                                                current: base,
+                                                full: fullDomain,
+                                                factor: 1.0 / mag
+                                            )
+                                        }
+                                        .onEnded { _ in
+                                            store.tokenPinchBaseDomain = nil
+                                        }
+                                )
                                 .onTapGesture(count: 2) {
                                     store.resetTokenZoom()
                                 }
 
+                            if let dragRange = store.tokenDragRange,
+                               let plotAnchor = proxy.plotFrame,
+                               let rawX1 = proxy.position(forX: dragRange.lowerBound),
+                               let rawX2 = proxy.position(forX: dragRange.upperBound) {
+                                let plotRect = geo[plotAnchor]
+                                let x1 = plotRect.minX + min(rawX1, rawX2)
+                                let x2 = plotRect.minX + max(rawX1, rawX2)
+                                let selW = max(2, x2 - x1)
+
+                                Rectangle()
+                                    .fill(CodexPalette.chartAccent.opacity(0.22))
+                                    .overlay(
+                                        Rectangle()
+                                            .strokeBorder(CodexPalette.chartAccentBright.opacity(0.78), lineWidth: 1)
+                                    )
+                                    .frame(width: selW, height: plotRect.height)
+                                    .position(x: x1 + selW / 2, y: plotRect.midY)
+                                    .allowsHitTesting(false)
+
+                                let selTotal = bars.filter {
+                                    let m = bucketMidpoint(for: $0.bucketDate, unit: calUnit)
+                                    return m >= dragRange.lowerBound && m <= dragRange.upperBound
+                                }.reduce(0) { $0 + $1.tokens }
+
+                                Text("\(shortDateRangeString(dragRange)) · \(CompactTokenFormatter.format(selTotal))")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.74), in: Capsule())
+                                    .position(
+                                        x: min(max(plotRect.minX + 85, x1 + selW / 2), plotRect.maxX - 85),
+                                        y: plotRect.minY + 18
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+
                             if let hoveredBar,
+                               store.tokenDragRange == nil,
                                let plotAnchor = proxy.plotFrame,
                                let px = proxy.position(forX: bucketMidpoint(for: hoveredBar.bucketDate, unit: calUnit)) {
                                 let plotRect = geo[plotAnchor]
@@ -974,7 +923,21 @@ struct UsageHistoryWindowView: View {
                         }
                     }
                 }
-                .frame(height: store.tokenChartExpanded ? 360 : 224)
+                .frame(height: 320)
+
+                if isTokenZoomed {
+                    zoomScrubberBar(
+                        fullDomain: fullDomain,
+                        visibleDomain: visibleDomain,
+                        zoomFactor: tokenZoomFactor,
+                        onScrub: { center in
+                            store.scrubTokenZoom(normalizedCenter: center, fullDomain: fullDomain)
+                        },
+                        onReset: {
+                            store.resetTokenZoom()
+                        }
+                    )
+                }
             }
         }
         .padding(22)
@@ -1034,6 +997,115 @@ struct UsageHistoryWindowView: View {
         .liquidGlassSurface(cornerRadius: 22)
     }
 
+    // MARK: - Unified Zoom Controls & Interactive Timeline Scrubber
+
+    private func zoomControlCapsule(
+        zoomFactor: Double,
+        isZoomed: Bool,
+        onPanLeft: @escaping () -> Void,
+        onZoomOut: @escaping () -> Void,
+        onSelectPreset: @escaping (Double) -> Void,
+        onZoomIn: @escaping () -> Void,
+        onPanRight: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 2) {
+            toolbarIconButton(systemName: "chevron.left", help: "向左平移", disabled: !isZoomed, action: onPanLeft)
+            toolbarIconButton(systemName: "minus.magnifyingglass", help: "缩小", disabled: !isZoomed, action: onZoomOut)
+
+            Menu {
+                ForEach(Self.zoomPresets, id: \.self) { level in
+                    Button {
+                        onSelectPreset(level)
+                    } label: {
+                        let label = level <= 1.01 ? "1.0x（原始全范围）" : String(format: "%.0fx 放大", level)
+                        if abs(zoomFactor - level) < 0.15 {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(isZoomed ? String(format: "%.1fx", zoomFactor) : "1.0x")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.72)
+                }
+                .foregroundStyle(isZoomed ? CodexPalette.chartAccentBright : .white.opacity(0.78))
+                .padding(.horizontal, 6)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .help("选择缩放倍率")
+
+            toolbarIconButton(systemName: "plus.magnifyingglass", help: "放大", disabled: zoomFactor >= 11.8, action: onZoomIn)
+            toolbarIconButton(systemName: "chevron.right", help: "向右平移", disabled: !isZoomed, action: onPanRight)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 30)
+        .background(Color.white.opacity(0.08), in: Capsule())
+    }
+
+    private func zoomScrubberBar(
+        fullDomain: ClosedRange<Date>,
+        visibleDomain: ClosedRange<Date>,
+        zoomFactor: Double,
+        onScrub: @escaping (Double) -> Void,
+        onReset: @escaping () -> Void
+    ) -> some View {
+        let fullSpan = max(1, fullDomain.upperBound.timeIntervalSince(fullDomain.lowerBound))
+        let startFrac = max(0, min(1, visibleDomain.lowerBound.timeIntervalSince(fullDomain.lowerBound) / fullSpan))
+        let widthFrac = max(0.04, min(1, visibleDomain.upperBound.timeIntervalSince(visibleDomain.lowerBound) / fullSpan))
+
+        return HStack(spacing: 12) {
+            GeometryReader { geo in
+                let trackW = max(1, geo.size.width)
+                let thumbW = max(24, trackW * widthFrac)
+                let thumbX = min(max(0, trackW * startFrac), trackW - thumbW)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(height: 8)
+
+                    Capsule()
+                        .fill(CodexPalette.chartAccentBright.opacity(0.78))
+                        .frame(width: thumbW, height: 8)
+                        .offset(x: thumbX)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let centerFrac = min(1, max(0, value.location.x / trackW))
+                            onScrub(centerFrac)
+                        }
+                )
+            }
+            .frame(height: 20)
+
+            Text("\(shortRangeIntervalString(visibleDomain)) · \(String(format: "%.1fx", zoomFactor))")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.72))
+                .fixedSize()
+
+            Button("还原") {
+                onReset()
+            }
+            .buttonStyle(.plain)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(CodexPalette.chartAccentBright)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
     // MARK: - Shared Helpers
 
     private func toolbarIconButton(
@@ -1046,7 +1118,7 @@ struct UsageHistoryWindowView: View {
             Image(systemName: systemName)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(disabled ? .white.opacity(0.28) : .white.opacity(0.86))
-                .frame(width: 24, height: 22)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1054,50 +1126,18 @@ struct UsageHistoryWindowView: View {
         .help(help)
     }
 
-    private func toolbarToggleChip(
-        _ title: String,
-        icon: String? = nil,
-        isOn: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 9.5, weight: .semibold))
-                }
-                Text(title)
-                    .font(.caption2.weight(isOn ? .semibold : .regular))
-            }
-            .foregroundStyle(isOn ? .white : .white.opacity(0.68))
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(
-                isOn ? CodexPalette.chartAccent.opacity(0.32) : Color.white.opacity(0.08),
-                in: Capsule()
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+    private func shortRangeIntervalString(_ range: ClosedRange<Date>) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM/dd HH:mm"
+        return "\(f.string(from: range.lowerBound)) – \(f.string(from: range.upperBound))"
     }
 
-    private func computeMovingAverageTrend(
-        bars: [AggregatedTokenBar],
-        unit: Calendar.Component,
-        windowSize: Int
-    ) -> [TokenTrendPoint] {
-        guard bars.count >= 2 else { return [] }
-        let span = max(2, min(windowSize, bars.count))
-        return bars.indices.map { idx in
-            let lo = max(0, idx - span + 1)
-            let slice = bars[lo...idx]
-            let avg = Double(slice.reduce(0) { $0 + $1.tokens }) / Double(slice.count)
-            return TokenTrendPoint(
-                id: bars[idx].id,
-                date: bucketMidpoint(for: bars[idx].bucketDate, unit: unit),
-                value: avg
-            )
-        }
+    private func shortDateRangeString(_ range: ClosedRange<Date>) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM/dd"
+        return "\(f.string(from: range.lowerBound)) – \(f.string(from: range.upperBound))"
     }
 
     private func bucketMidpoint(for date: Date, unit: Calendar.Component) -> Date {
@@ -1174,7 +1214,7 @@ struct UsageHistoryWindowView: View {
         title: @escaping (T) -> String,
         onSelect: @escaping (T) -> Void
     ) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             ForEach(options) { opt in
                 let isSel = (opt == selected)
                 Button {
@@ -1183,10 +1223,10 @@ struct UsageHistoryWindowView: View {
                     Text(title(opt))
                         .font(.caption.weight(isSel ? .semibold : .regular))
                         .padding(.horizontal, 12)
-                        .frame(height: 27)
+                        .frame(height: 26)
                         .background {
                             if isSel {
-                                Capsule().fill(CodexPalette.chartAccent.opacity(0.26))
+                                Capsule().fill(CodexPalette.chartAccent.opacity(0.28))
                             }
                         }
                         .contentShape(Capsule())
@@ -1195,7 +1235,8 @@ struct UsageHistoryWindowView: View {
                 .foregroundStyle(isSel ? .white : .white.opacity(0.68))
             }
         }
-        .padding(4)
+        .padding(2)
+        .frame(height: 30)
         .background(Color.white.opacity(0.08), in: Capsule())
         .animation(.easeOut(duration: 0.14), value: selected)
     }
@@ -1224,31 +1265,15 @@ struct UsageHistoryWindowView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
         }
-        .frame(maxWidth: .infinity, minHeight: 170)
+        .frame(maxWidth: .infinity, minHeight: 220)
     }
 }
 
 // MARK: - Equatable Static Swift Charts Subviews (Zero Re-Tessellation During Hover & Scroll)
 
-private struct TokenTrendPoint: Identifiable, Equatable {
-    let id: Date
-    let date: Date
-    let value: Double
-}
-
 private struct StaticQuotaPlotView: View, Equatable {
     let series: QuotaChartSeries
     let visibleDomain: ClosedRange<Date>
-    let yDomain: ClosedRange<Double>
-    let curveStyle: QuotaChartCurveStyle
-    let showSampleDots: Bool
-    let showIdealLine: Bool
-    let thresholdPercent: Double?
-    let averageValue: Double?
-
-    private var interpolation: InterpolationMethod {
-        curveStyle == .stepEnd ? .stepEnd : .monotone
-    }
 
     var body: some View {
         Chart {
@@ -1256,52 +1281,38 @@ private struct StaticQuotaPlotView: View, Equatable {
                 RectangleMark(
                     xStart: .value("缺口起点", gap.start),
                     xEnd: .value("缺口终点", gap.end),
-                    yStart: .value("下界", yDomain.lowerBound),
-                    yEnd: .value("上界", yDomain.upperBound)
+                    yStart: .value("下界", 0),
+                    yEnd: .value("上界", series.isBalanceSeries ? (series.points.map(\.value).max() ?? 100) : 100)
                 )
                 .foregroundStyle(Color.white.opacity(0.07))
             }
 
-            if showIdealLine {
-                ForEach(series.idealSegments) { seg in
-                    LineMark(
-                        x: .value("时间", seg.start),
-                        y: .value("理想线", seg.startValue),
-                        series: .value("理想", seg.id)
-                    )
-                    .foregroundStyle(Color.white.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
+            ForEach(series.idealSegments) { seg in
+                LineMark(
+                    x: .value("时间", seg.start),
+                    y: .value("理想线", seg.startValue),
+                    series: .value("理想", seg.id)
+                )
+                .foregroundStyle(Color.white.opacity(0.45))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
 
-                    LineMark(
-                        x: .value("时间", seg.end),
-                        y: .value("理想线", seg.endValue),
-                        series: .value("理想", seg.id)
-                    )
-                    .foregroundStyle(Color.white.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
-                }
-            }
-
-            if let thresholdPercent {
-                RuleMark(y: .value("警戒阈值", thresholdPercent))
-                    .foregroundStyle(CodexPalette.warningYellow.opacity(0.75))
-                    .lineStyle(StrokeStyle(lineWidth: 1.1, dash: [4, 4]))
-            }
-
-            if let averageValue {
-                RuleMark(y: .value("区间均值", averageValue))
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .lineStyle(StrokeStyle(lineWidth: 1.0, dash: [2, 3]))
+                LineMark(
+                    x: .value("时间", seg.end),
+                    y: .value("理想线", seg.endValue),
+                    series: .value("理想", seg.id)
+                )
+                .foregroundStyle(Color.white.opacity(0.45))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
             }
 
             ForEach(series.points) { pt in
                 AreaMark(
                     x: .value("时间", pt.date),
-                    yStart: .value("底线", yDomain.lowerBound),
-                    yEnd: .value("数值", pt.value),
-                    series: .value("周期面", pt.cycleID)
+                    y: .value("数值", pt.value),
+                    series: .value("周期面", pt.cycleID),
+                    stacking: .unstacked
                 )
-                .interpolationMethod(interpolation)
+                .interpolationMethod(.monotone)
                 .foregroundStyle(
                     LinearGradient(
                         colors: [CodexPalette.chartAccent.opacity(0.30), .clear],
@@ -1315,18 +1326,9 @@ private struct StaticQuotaPlotView: View, Equatable {
                     y: .value("数值", pt.value),
                     series: .value("周期线", pt.cycleID)
                 )
-                .interpolationMethod(interpolation)
+                .interpolationMethod(.monotone)
                 .foregroundStyle(CodexPalette.chartAccentBright)
                 .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round))
-
-                if showSampleDots {
-                    PointMark(
-                        x: .value("时间", pt.date),
-                        y: .value("数值", pt.value)
-                    )
-                    .foregroundStyle(Color.white.opacity(0.82))
-                    .symbolSize(16)
-                }
             }
 
             if let latest = series.points.last {
@@ -1339,7 +1341,10 @@ private struct StaticQuotaPlotView: View, Equatable {
             }
         }
         .chartXScale(domain: visibleDomain)
-        .chartYScale(domain: yDomain)
+        .chartYScale(domain: series.isBalanceSeries
+            ? 0...(max(10, (series.points.map(\.value).max() ?? 50) * 1.15))
+            : 0...100
+        )
         .clipped()
         .transaction { transaction in
             transaction.animation = nil
@@ -1352,43 +1357,22 @@ private struct StaticTokenBarsPlotView: View, Equatable {
     let calUnit: Calendar.Component
     let domain: ClosedRange<Date>
     let barRatio: CGFloat
-    let averageTokens: Double?
-    let trendPoints: [TokenTrendPoint]
 
     var body: some View {
-        Chart {
-            ForEach(bars) { bar in
-                BarMark(
-                    x: .value("时间", bar.bucketDate, unit: calUnit),
-                    y: .value("Tokens", bar.tokens),
-                    width: .ratio(barRatio)
+        Chart(bars) { bar in
+            BarMark(
+                x: .value("时间", bar.bucketDate, unit: calUnit),
+                y: .value("Tokens", bar.tokens),
+                width: .ratio(barRatio)
+            )
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [CodexPalette.chartAccentBright, CodexPalette.chartAccent.opacity(0.78)],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [CodexPalette.chartAccentBright, CodexPalette.chartAccent.opacity(0.78)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .cornerRadius(4)
-            }
-
-            if let averageTokens {
-                RuleMark(y: .value("均值", averageTokens))
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .lineStyle(StrokeStyle(lineWidth: 1.1, dash: [4, 4]))
-            }
-
-            ForEach(trendPoints) { pt in
-                LineMark(
-                    x: .value("时间", pt.date),
-                    y: .value("趋势", pt.value),
-                    series: .value("趋势线", "ma7")
-                )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(Color.white.opacity(0.92))
-                .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round))
-            }
+            )
+            .cornerRadius(4)
         }
         .chartXScale(domain: domain)
         .clipped()
@@ -1401,7 +1385,8 @@ private struct StaticTokenBarsPlotView: View, Equatable {
                 AxisValueLabel {
                     if let num = val.as(Int64.self) {
                         Text(CompactTokenFormatter.format(num))
-                            .foregroundStyle(.white.opacity(0.70))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.62))
                     }
                 }
             }

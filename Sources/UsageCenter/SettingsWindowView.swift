@@ -599,7 +599,7 @@ struct SettingsWindowView: View {
                 UsageCenterAppIconView(size: 56)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("UsageCenter 1.5.0")
+                    Text("UsageCenter 1.5.1")
                         .font(.title3.weight(.bold))
                     Text("Claude · ChatGPT · Antigravity · DeepSeek (DSH)")
                         .font(.caption)

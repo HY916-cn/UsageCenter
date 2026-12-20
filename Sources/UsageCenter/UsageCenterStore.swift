@@ -5,20 +5,6 @@ import ServiceManagement
 import UserNotifications
 import UsageCenterCore
 
-enum QuotaChartCurveStyle: String, CaseIterable, Identifiable {
-    case monotone
-    case stepEnd
-
-    var id: String { rawValue }
-
-    var localizedName: String {
-        switch self {
-        case .monotone: return "平滑"
-        case .stepEnd: return "阶梯"
-        }
-    }
-}
-
 enum SettingsCategory: String, CaseIterable, Identifiable {
     case menuAndPopover
     case cliAndAccounts
@@ -90,18 +76,10 @@ final class UsageCenterStore: ObservableObject {
     @Published var hoveredTokenDate: Date?
     @Published var quotaZoomDomain: ClosedRange<Date>?
     @Published var quotaDragRange: ClosedRange<Date>?
-    var quotaDragAnchorDate: Date?
-    @Published var quotaAutoFitYAxis: Bool = false
-    @Published var quotaChartCurveStyle: QuotaChartCurveStyle = .monotone
-    @Published var quotaShowSampleDots: Bool = false
-    @Published var quotaShowIdealLine: Bool = true
-    @Published var quotaShowThresholdLine: Bool = false
-    @Published var quotaShowAverageLine: Bool = false
-    @Published var quotaChartExpanded: Bool = false
+    var quotaPinchBaseDomain: ClosedRange<Date>?
     @Published var tokenZoomDomain: ClosedRange<Date>?
-    @Published var tokenShowAverageLine: Bool = true
-    @Published var tokenShowTrendLine: Bool = false
-    @Published var tokenChartExpanded: Bool = false
+    @Published var tokenDragRange: ClosedRange<Date>?
+    var tokenPinchBaseDomain: ClosedRange<Date>?
     var isHistoryScrolling: Bool = false
     @Published var showsClearHistoryAlert: Bool = false
 
@@ -314,20 +292,31 @@ final class UsageCenterStore: ObservableObject {
     func resetQuotaZoom() {
         quotaZoomDomain = nil
         quotaDragRange = nil
-        quotaDragAnchorDate = nil
+        quotaPinchBaseDomain = nil
     }
 
     func resetTokenZoom() {
         tokenZoomDomain = nil
+        tokenDragRange = nil
+        tokenPinchBaseDomain = nil
     }
 
     func zoomQuotaChart(fullDomain: ClosedRange<Date>, factor: Double) {
         quotaZoomDomain = Self.computeZoomedDomain(current: quotaZoomDomain, full: fullDomain, factor: factor)
     }
 
+    func setQuotaZoomLevel(fullDomain: ClosedRange<Date>, level: Double) {
+        quotaZoomDomain = Self.computeDomainForLevel(current: quotaZoomDomain, full: fullDomain, level: level)
+    }
+
     func panQuotaChart(fullDomain: ClosedRange<Date>, direction: Double) {
         guard let cur = quotaZoomDomain else { return }
         quotaZoomDomain = Self.computePannedDomain(current: cur, full: fullDomain, direction: direction)
+    }
+
+    func scrubQuotaZoom(normalizedCenter: Double, fullDomain: ClosedRange<Date>) {
+        guard let cur = quotaZoomDomain else { return }
+        quotaZoomDomain = Self.computeScrubbedDomain(current: cur, full: fullDomain, normalizedCenter: normalizedCenter)
     }
 
     func applyQuotaBrushZoom(_ rawRange: ClosedRange<Date>, fullDomain: ClosedRange<Date>) {
@@ -343,9 +332,73 @@ final class UsageCenterStore: ObservableObject {
         tokenZoomDomain = Self.computeZoomedDomain(current: tokenZoomDomain, full: fullDomain, factor: factor)
     }
 
+    func setTokenZoomLevel(fullDomain: ClosedRange<Date>, level: Double) {
+        tokenZoomDomain = Self.computeDomainForLevel(current: tokenZoomDomain, full: fullDomain, level: level)
+    }
+
     func panTokenChart(fullDomain: ClosedRange<Date>, direction: Double) {
         guard let cur = tokenZoomDomain else { return }
         tokenZoomDomain = Self.computePannedDomain(current: cur, full: fullDomain, direction: direction)
+    }
+
+    func scrubTokenZoom(normalizedCenter: Double, fullDomain: ClosedRange<Date>) {
+        guard let cur = tokenZoomDomain else { return }
+        tokenZoomDomain = Self.computeScrubbedDomain(current: cur, full: fullDomain, normalizedCenter: normalizedCenter)
+    }
+
+    func applyTokenBrushZoom(_ rawRange: ClosedRange<Date>, fullDomain: ClosedRange<Date>) {
+        let fullSpan = max(60, fullDomain.upperBound.timeIntervalSince(fullDomain.lowerBound))
+        let lo = max(fullDomain.lowerBound, min(rawRange.lowerBound, rawRange.upperBound))
+        let hi = min(fullDomain.upperBound, max(rawRange.lowerBound, rawRange.upperBound))
+        let span = hi.timeIntervalSince(lo)
+        guard span >= max(60, fullSpan / 24.0) else { return }
+        tokenZoomDomain = lo...hi
+    }
+
+    static func computeDomainForLevel(
+        current: ClosedRange<Date>?,
+        full: ClosedRange<Date>,
+        level: Double
+    ) -> ClosedRange<Date>? {
+        guard level > 1.02 else { return nil }
+        let fullSpan = max(60, full.upperBound.timeIntervalSince(full.lowerBound))
+        let targetSpan = max(60, fullSpan / min(12.0, level))
+        let active = current ?? full
+        let curSpan = max(60, active.upperBound.timeIntervalSince(active.lowerBound))
+        let mid = active.lowerBound.addingTimeInterval(curSpan / 2.0)
+        var start = mid.addingTimeInterval(-targetSpan / 2.0)
+        var end = mid.addingTimeInterval(targetSpan / 2.0)
+        if start < full.lowerBound {
+            start = full.lowerBound
+            end = min(full.upperBound, start.addingTimeInterval(targetSpan))
+        }
+        if end > full.upperBound {
+            end = full.upperBound
+            start = max(full.lowerBound, end.addingTimeInterval(-targetSpan))
+        }
+        return end > start ? (start...end) : nil
+    }
+
+    static func computeScrubbedDomain(
+        current: ClosedRange<Date>,
+        full: ClosedRange<Date>,
+        normalizedCenter: Double
+    ) -> ClosedRange<Date> {
+        let fullSpan = max(60, full.upperBound.timeIntervalSince(full.lowerBound))
+        let span = min(fullSpan, max(60, current.upperBound.timeIntervalSince(current.lowerBound)))
+        let clampedCenter = min(1.0, max(0.0, normalizedCenter))
+        let centerDate = full.lowerBound.addingTimeInterval(fullSpan * clampedCenter)
+        var start = centerDate.addingTimeInterval(-span / 2.0)
+        var end = centerDate.addingTimeInterval(span / 2.0)
+        if start < full.lowerBound {
+            start = full.lowerBound
+            end = min(full.upperBound, start.addingTimeInterval(span))
+        }
+        if end > full.upperBound {
+            end = full.upperBound
+            start = max(full.lowerBound, end.addingTimeInterval(-span))
+        }
+        return start < end ? (start...end) : current
     }
 
     static func computeZoomedDomain(
