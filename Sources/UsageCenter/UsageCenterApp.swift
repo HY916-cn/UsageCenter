@@ -460,7 +460,16 @@ struct UsageCenterMain {
                 now: now
             )
             precondition(failedLayout.isError && failedLayout.units.allSatisfy { $0.attention == .warning }, "Failed CLI fetch must render yellow warning state")
-            print("[OK] Multi-cycle history analytics, plan mapping, missing-5h hiding, CLI warning, & Claude 2.1.341+ parsing verified")
+
+            // Verify chart zoom & pan domain clamping math
+            let fullDom = now.addingTimeInterval(-7 * 86_400)...now
+            let zoomed = MainActor.assumeIsolated { UsageCenterStore.computeZoomedDomain(current: nil, full: fullDom, factor: 0.5) }
+            precondition(zoomed != nil && zoomed!.lowerBound >= fullDom.lowerBound && zoomed!.upperBound <= fullDom.upperBound, "Zoomed domain must stay within full bounds")
+            let pannedLeft = MainActor.assumeIsolated { UsageCenterStore.computePannedDomain(current: zoomed!, full: fullDom, direction: -10.0) }
+            precondition(pannedLeft.lowerBound == fullDom.lowerBound && pannedLeft.upperBound > pannedLeft.lowerBound, "Panned domain must clamp cleanly to left bound")
+            let zoomedOut = MainActor.assumeIsolated { UsageCenterStore.computeZoomedDomain(current: zoomed, full: fullDom, factor: 3.0) }
+            precondition(zoomedOut == nil, "Zooming out past full span must reset to nil (1.0x)")
+            print("[OK] Multi-cycle history analytics, plan mapping, missing-5h hiding, CLI warning, chart zoom/pan, & Claude 2.1.341+ parsing verified")
         }
 
         // 4. Live CLI + DSH Check
