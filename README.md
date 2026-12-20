@@ -7,7 +7,7 @@
 [![macOS](https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-Liquid%20Glass-0071E3?logo=swift&logoColor=white)](https://developer.apple.com/xcode/swiftui/)
-[![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![License](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/HY916-cn/UsageCenter?logo=github&label=Stars)](https://github.com/HY916-cn/UsageCenter/stargazers)
 [![Forks](https://img.shields.io/github/forks/HY916-cn/UsageCenter?logo=github&label=Forks)](https://github.com/HY916-cn/UsageCenter/network/members)
@@ -95,6 +95,10 @@ Scripts/                     App 打包与图标生成脚本
 - 手动填入的 DeepSeek API Key 保存在 macOS 钥匙串中。
 - 数据源请求由本地 CLI 或 DeepSeek / DSH 官方接口完成。
 
+---
+
 ## License
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目采用 [MITNC-1.0](LICENSE) 协议授权。
+
+2026 ©UsageCenter Contributors All rights reserved.
